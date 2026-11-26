@@ -8,19 +8,26 @@ from starlette.applications import Starlette
 from starlette.routing import WebSocketRoute
 from starlette.websockets import WebSocket
 
-from vm_herd import activity, api, mounts
+from vm_herd import activity, api, machines, mounts
 from vm_herd.vm_herd_fs import VmHerdFs
+from vm_herd.vm_herd_vm import VmHerdVm
 
 
 def create_app(
-    database_path: str, data_dir: str, workdir: str, fs: VmHerdFs, fetch_statuses: activity.FetchStatuses
+    database_path: str,
+    data_dir: str,
+    workdir: str,
+    fs: VmHerdFs,
+    vm: VmHerdVm,
+    fetch_statuses: activity.FetchStatuses,
 ) -> Starlette:
     engine = create_async_engine(f"sqlite+aiosqlite:///{database_path}")
-    context = api.Context(async_sessionmaker(engine, expire_on_commit=False), data_dir, workdir, fs)
+    context = api.Context(async_sessionmaker(engine, expire_on_commit=False), data_dir, workdir, fs, vm)
 
     @asynccontextmanager
     async def lifespan(app: Starlette) -> AsyncIterator[None]:
         await mounts.load_mounted(context)
+        await machines.load_running(context)
         async with asyncio.TaskGroup() as tasks:
             poller = tasks.create_task(activity.run(context, fetch_statuses))
             yield
@@ -38,8 +45,12 @@ def create_app(
                         "list_organizations": api.list_organizations,
                         "list_vms": api.list_vms,
                         "rename_vm": api.rename_vm,
+                        "list_templates": api.list_templates,
                         "create_vm": api.create_vm,
                         "mount_vm": api.mount_vm,
+                        "start_vm": api.start_vm,
+                        "stop_vm": api.stop_vm,
+                        "refresh_vms": api.refresh_vms,
                     },
                     context=context,
                 )

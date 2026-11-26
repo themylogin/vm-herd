@@ -13,10 +13,13 @@ services:
       CODEG_BEARER: e2e-secret
       DATA_DIR: /data
       VM_HERD_FS_URL: http://vm-herd-fs:8742
+      VM_HERD_VM_URL: http://vm-herd-vm:8743
     depends_on:
       seed:
         condition: service_completed_successfully
       vm-herd-fs:
+        condition: service_started
+      vm-herd-vm:
         condition: service_started
 
   frontend:
@@ -68,6 +71,12 @@ services:
       target: e2e
     command: ["python", "tests/e2e/fake_vm_herd_fs.py"]
 
+  vm-herd-vm:
+    build:
+      context: .
+      target: e2e
+    command: ["python", "tests/e2e/fake_vm_herd_vm.py"]
+
   e2e:
     build:
       context: .
@@ -75,6 +84,7 @@ services:
     depends_on:
       - frontend
       - vm-herd-fs
+      - vm-herd-vm
       - vm-a
       - vm-b
       - vm-c

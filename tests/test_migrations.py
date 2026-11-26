@@ -21,7 +21,7 @@ def test_vm_name_is_filled_from_ip_and_unique_per_organization(tmp_path: str, mo
     with engine.connect() as connection:
         rows = connection.execute(text("SELECT name, ip FROM vm ORDER BY id")).all()
         assert rows == [("192.168.0.254", "192.168.0.254"), ("192.168.0.198", "192.168.0.198")]
-        assert connection.execute(text("SELECT type, dst FROM organization")).all() == [("cattle", "/")]
+        assert connection.execute(text("SELECT type, template, dst FROM organization")).all() == [("cattle", "*", "/")]
     with engine.begin() as connection, pytest.raises(IntegrityError):
         connection.execute(text("INSERT INTO vm (organization_id, name, title) VALUES (1, '192.168.0.254', 'again')"))
     with engine.begin() as connection:

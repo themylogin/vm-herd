@@ -4,8 +4,8 @@ import httpx2
 from sqlalchemy import select
 
 from vm_herd.api import Context
+from vm_herd.jsonrpc import JsonRpcError
 from vm_herd.models import Organization, Vm
-from vm_herd.vm_herd_fs import VmHerdFsError
 
 logger = logging.getLogger(__name__)
 
@@ -13,7 +13,7 @@ logger = logging.getLogger(__name__)
 async def load_mounted(context: Context) -> None:
     try:
         items = await context.fs.mounts()
-    except (VmHerdFsError, httpx2.HTTPError) as error:
+    except (JsonRpcError, httpx2.HTTPError) as error:
         logger.warning("vm-herd-fs mounts failed: %r", error)
         return
     src_by_dst = {item["dst"]: item["src"] for item in items if item["type"] == "cattle"}

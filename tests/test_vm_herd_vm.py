@@ -1,0 +1,88 @@
+import json
+
+import httpx2
+import pytest
+
+from vm_herd.jsonrpc import JsonRpcError
+from vm_herd.vm_herd_vm import VmHerdVm
+
+
+def daemon(requests: list[httpx2.Request], body: object) -> httpx2.MockTransport:
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        requests.append(request)
+        return httpx2.Response(200, json=body)
+
+    return httpx2.MockTransport(handle)
+
+
+@pytest.mark.anyio
+async def test_create_vm_posts_all_params_to_api_and_returns_the_machine() -> None:
+    machine = {"name": "truenas-suspicious-cartwright", "state": "poweroff", "mac": "08:00:27:5e:1a:9f"}
+    requests: list[httpx2.Request] = []
+    async with httpx2.AsyncClient(transport=daemon(requests, {"jsonrpc": "2.0", "id": 1, "result": machine})) as http:
+        result = await VmHerdVm("http://host.docker.internal:8743", http).create_vm(
+            "truenas-suspicious-cartwright", "TrueNAS-25.10", "Debian_64", 4, 6144, 6, 16, "enp3s0", True
+        )
+
+    assert result == machine
+    assert [str(request.url) for request in requests] == ["http://host.docker.internal:8743/api"]
+    assert json.loads(requests[0].content) == {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "create_vm",
+        "params": {
+            "name": "truenas-suspicious-cartwright",
+            "template": "TrueNAS-25.10",
+            "os_type": "Debian_64",
+            "cpus": 4,
+            "memory": 6144,
+            "disks": 6,
+            "disk_size": 16,
+            "bridge_adapter": "enp3s0",
+            "efi": True,
+        },
+    }
+
+
+@pytest.mark.anyio
+async def test_list_templates_and_list_vms_return_the_items() -> None:
+    templates = [{"name": "TrueNAS-25.10", "template": {"vm": {"cpus": 4}}}]
+    machines = [{"name": "build", "state": "running", "mac": "08:00:27:a1:b2:c3"}]
+    requests: list[httpx2.Request] = []
+    async with httpx2.AsyncClient(transport=daemon(requests, {"jsonrpc": "2.0", "id": 1, "result": templates})) as http:
+        assert await VmHerdVm("http://host.docker.internal:8743", http).list_templates() == templates
+    async with httpx2.AsyncClient(transport=daemon(requests, {"jsonrpc": "2.0", "id": 1, "result": machines})) as http:
+        assert await VmHerdVm("http://host.docker.internal:8743", http).list_vms() == machines
+
+    assert [json.loads(request.content) for request in requests] == [
+        {"jsonrpc": "2.0", "id": 1, "method": "list_templates", "params": {}},
+        {"jsonrpc": "2.0", "id": 1, "method": "list_vms", "params": {}},
+    ]
+
+
+@pytest.mark.anyio
+async def test_start_and_stop_send_the_machine_name() -> None:
+    requests: list[httpx2.Request] = []
+    async with httpx2.AsyncClient(transport=daemon(requests, {"jsonrpc": "2.0", "id": 1, "result": None})) as http:
+        await VmHerdVm("http://host.docker.internal:8743", http).start_vm("truenas-box")
+        await VmHerdVm("http://host.docker.internal:8743", http).stop_vm("truenas-box")
+
+    assert [json.loads(request.content) for request in requests] == [
+        {"jsonrpc": "2.0", "id": 1, "method": "start_vm", "params": {"name": "truenas-box"}},
+        {"jsonrpc": "2.0", "id": 1, "method": "stop_vm", "params": {"name": "truenas-box"}},
+    ]
+
+
+@pytest.mark.anyio
+async def test_jsonrpc_error_raises_with_the_daemon_message() -> None:
+    body = {"jsonrpc": "2.0", "id": 1, "error": {"code": -32602, "message": "name: taken"}}
+    async with httpx2.AsyncClient(transport=daemon([], body)) as http:
+        with pytest.raises(JsonRpcError, match="^name: taken$"):
+            await VmHerdVm("http://host.docker.internal:8743", http).start_vm("truenas-box")
+
+
+@pytest.mark.anyio
+async def test_refused_connection_raises() -> None:
+    async with httpx2.AsyncClient() as http:
+        with pytest.raises(httpx2.ConnectError):
+            await VmHerdVm("http://127.0.0.1:1", http).list_vms()

@@ -9,6 +9,7 @@ from vm_herd.app import create_app
 from vm_herd.codeg import Codeg, ConversationStatus
 from vm_herd.organizations import load_config, sync_organizations
 from vm_herd.vm_herd_fs import VmHerdFs
+from vm_herd.vm_herd_vm import VmHerdVm
 
 data_dir = os.environ["DATA_DIR"]
 if not data_dir.startswith("/"):
@@ -31,6 +32,7 @@ app = create_app(
     data_dir,
     os.environ["WORKDIR_PATH"],
     VmHerdFs(os.environ["VM_HERD_FS_URL"], http),
+    VmHerdVm(os.environ["VM_HERD_VM_URL"], http),
     fetch_statuses,
 )
 uvicorn.run(app, host="0.0.0.0", port=8000)

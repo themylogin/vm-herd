@@ -18,7 +18,7 @@ Defines where vm-herd keeps its data, how the organizations are configured and v
 - **THEN** the backend does not start, and the error names `DATA_DIR`
 
 ### Requirement: Config file format
-`config.yaml` SHALL have one key `organizations`. It maps each organization name to `title`, `type`, `template` and `dst`. `type` SHALL be `cattle` or `pet`. All four fields SHALL be required, non-empty strings.
+`config.yaml` SHALL have one key `organizations`. It maps each organization name to `title`, `type`, `template` and `dst`. `type` SHALL be `cattle` or `pet`. `template` SHALL be a glob over daemon template names, in the style of `fnmatch`: `*` matches any text, `?` one character. All four fields SHALL be required, non-empty strings.
 
 #### Scenario: Example file
 - **GIVEN** `config.yaml` is
@@ -37,6 +37,11 @@ Defines where vm-herd keeps its data, how the organizations are configured and v
   ```
 - **WHEN** the backend starts
 - **THEN** the backend accepts the file
+
+#### Scenario: Exact template name
+- **GIVEN** `personal` has `template: Ubuntu-CLI`
+- **WHEN** the daemon lists `Ubuntu-CLI` and `Ubuntu-CLI-old`
+- **THEN** only `Ubuntu-CLI` is a template of `personal`
 
 ### Requirement: Config validation
 The backend SHALL validate `config.yaml` on start and SHALL not start when the file is invalid. The error SHALL name the problem. A file is invalid when it has no organization, an unknown key, a duplicate organization name, or an unknown `type`. It is also invalid when `dst` is not an absolute path, contains a NUL byte, or is a `pet` `dst` without `%s`. The backend SHALL not check that `dst` exists.
@@ -62,12 +67,12 @@ The backend SHALL validate `config.yaml` on start and SHALL not start when the f
 - **THEN** the backend starts
 
 ### Requirement: Organization table sync
-On each start, the backend SHALL store every organization of `config.yaml` in the `organization` table with `name`, `title`, `order`, `type` and `dst`. `order` is the position in the file, from 0. A known name SHALL keep its `id`. Its `title`, `order`, `type` and `dst` SHALL follow the file. A row whose name is no longer in the file SHALL stay unchanged.
+On each start, the backend SHALL store every organization of `config.yaml` in the `organization` table with `name`, `title`, `order`, `type`, `template` and `dst`. `order` is the position in the file, from 0. A known name SHALL keep its `id`. Its `title`, `order`, `type`, `template` and `dst` SHALL follow the file. A row whose name is no longer in the file SHALL stay unchanged.
 
 #### Scenario: New organization
 - **GIVEN** the table has `truenas` with id 1
 - **WHEN** the backend starts with `personal` added to the file
-- **THEN** the table has `truenas` with id 1 and `personal` with a new id, `type` `pet` and `dst` `/home/themylogin/Dev/%s`
+- **THEN** the table has `truenas` with id 1 and `personal` with a new id, `type` `pet`, `template` `Ubuntu-CLI` and `dst` `/home/themylogin/Dev/%s`
 
 #### Scenario: Title and order change
 - **WHEN** the file renames `truenas` to `title: iX` and moves it to the second position
@@ -76,6 +81,10 @@ On each start, the backend SHALL store every organization of `config.yaml` in th
 #### Scenario: dst change
 - **WHEN** the file changes the `dst` of `truenas` to `/home/themylogin/Dev/ix`
 - **THEN** after the next start, `truenas` has `dst` `/home/themylogin/Dev/ix`
+
+#### Scenario: template change
+- **WHEN** the file changes the `template` of `truenas` to `TrueNAS-25.*`
+- **THEN** after the next start, `truenas` has `template` `TrueNAS-25.*`
 
 #### Scenario: Organization removed from the file
 - **GIVEN** the table has `personal`

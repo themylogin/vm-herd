@@ -2,18 +2,21 @@
 
 One page with a tab for each organization and, below it, a tab for each VM of the selected organization. The current VM tab shows the codeg workspace of the VM. A spinner on a tab means that an open codeg tab on that VM is in progress. A green checkmark means that no open codeg tab is in progress. An organization tab shows a spinner when one of its VMs does. Right-click a VM tab to rename it.
 
-The `+` button at the right end of the VM tabs adds a VM. It asks for a name. In a `cattle` organization the name is prefilled, in the style of Docker container names. The VM gets the work directory `DATA_DIR/workdir/<organization>/<name>`. A name that another VM of the organization has creates nothing.
+The `+` button at the right end of the VM tabs adds a VM. It asks for a name, a template, the CPUs, the memory in GB, the number of disks and the disk size in GB. While vm-herd-vm copies the disks, the form is locked and a spinner replaces "Create". In a `cattle` organization the name is prefilled, in the style of Docker container names. The templates are the [vm-herd-vm](../vm-herd-vm) templates whose name matches the organization `template` glob. The chosen template fills the four size fields. The VM gets the work directory `DATA_DIR/workdir/<organization>/<name>`, then vm-herd-vm creates the machine `<organization>-<name>` from the template. A name that another VM of the organization has creates nothing. When vm-herd-vm fails, the VM is removed again and the dialog shows the error.
+
+A VM whose machine is not running shows a grey "Stopped" icon instead of the spinner or checkmark, and vm-herd does not poll codeg on it. Right-click a stopped VM tab and choose "Start"; right-click a running one and choose "Stop". The tab shows a red spinner until vm-herd-vm answers. vm-herd keeps the states in memory: it reads them from vm-herd-vm on start, and the "Refresh" button at the right end of the organization tabs reads them again. A VM with no machine of that name at vm-herd-vm counts as stopped.
 
 vm-herd shows work directories on the workstation through [vm-herd-fs](../vm-herd-fs). A VM of a `pet` organization is mounted right after its creation at the organization `dst` with `%s` replaced by the name. A VM of a `cattle` organization is mounted on request: right-click its tab and choose "Mount". The mounted VM of a cattle organization shows a storage icon after the spinner or checkmark. The backend reads the mounted VMs from the daemon on start.
 
 ## Run
 
-Put the codeg secret, the data directory and the vm-herd-fs address in `.env`:
+Put the codeg secret, the data directory, the vm-herd-fs address and the vm-herd-vm address in `.env`:
 
 ```
 CODEG_BEARER=secret
 DATA_DIR=/home/themylogin/Dev/.vm-herd
 VM_HERD_FS_URL=http://192.168.0.10:8742
+VM_HERD_VM_URL=http://host.docker.internal:8743
 ```
 
 `DATA_DIR` is an absolute path. It must be the same path on this machine and on the host of vm-herd-fs, because the backend sends `DATA_DIR/workdir/<organization>/<name>` to the daemon as the directory to mount. The backend does not start with a relative `DATA_DIR`. The data directory holds the database `vm-herd.db`, `config.yaml` and the directory `workdir`. git ignores `./data`. Write `config.yaml` before the first start:
@@ -32,7 +35,7 @@ organizations:
     dst: /home/themylogin/Dev/%s
 ```
 
-Each organization needs `title`, `type` (`cattle` or `pet`), `template` and `dst`. `dst` is an absolute path, and the `dst` of a `pet` contains `%s`. The backend checks the file on start and does not start when it is invalid. On each start, it adds new organizations to the database and updates their title, order, type and dst. An organization that you remove from the file stays in the database.
+Each organization needs `title`, `type` (`cattle` or `pet`), `template` and `dst`. `template` is a glob over the vm-herd-vm template names: `*` matches any text, `?` one character. `dst` is an absolute path, and the `dst` of a `pet` contains `%s`. The backend checks the file on start and does not start when it is invalid. On each start, it adds new organizations to the database and updates their title, order, type, template and dst. An organization that you remove from the file stays in the database.
 
 The daemon mounts only directories that exist. A VM from the seed has no work directory. Create it by hand before you mount that VM, for example `DATA_DIR/workdir/truenas/192.168.0.254`. A pet `dst` must exist too until vm-herd-fs creates it.
 
@@ -42,7 +45,7 @@ Start the stack. The page is on http://localhost:3081/.
 docker compose up -d --build
 ```
 
-Add the dev VMs: `192.168.0.254` to `truenas` and `192.168.0.198` to `personal`. Run this once, because each run adds the rows again.
+Add the dev VMs: `192.168.0.254` to `truenas` and `192.168.0.198` to `personal`. Run this once, because each run adds the rows again. These VMs show as stopped until vm-herd-vm knows machines named `truenas-192.168.0.254` and `personal-192.168.0.198`.
 
 ```
 docker compose --profile dev run --rm seed
@@ -56,7 +59,7 @@ Run ruff, mypy and the unit tests:
 docker compose --profile check run --rm --build check
 ```
 
-Run the browser tests against three fake codeg VMs and a fake vm-herd-fs daemon in the organizations of `tests/e2e/config.yaml`. Then remove the e2e stack, because the next run seeds its database again.
+Run the browser tests against three fake codeg VMs, a fake vm-herd-fs daemon and a fake vm-herd-vm daemon in the organizations of `tests/e2e/config.yaml`. Then remove the e2e stack, because the next run seeds its database again.
 
 ```
 docker compose -f compose.yaml -f compose.e2e.yaml run --rm --build e2e

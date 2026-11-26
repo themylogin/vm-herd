@@ -1,16 +1,17 @@
-import { CircleCheck, HardDrive, LoaderCircle, Plus } from "lucide-react"
+import { CircleCheck, HardDrive, LoaderCircle, Plus, Power, RefreshCw } from "lucide-react"
 import { FormEvent, useState, useSyncExternalStore } from "react"
 import { createRoot } from "react-dom/client"
 
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "@/components/ui/context-menu"
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import "./index.css"
 import { randomName } from "./names"
 import { connect } from "./rpc"
 
-type Organization = { id: number; name: string; title: string; type: "cattle" | "pet" }
+type Organization = { id: number; name: string; title: string; type: "cattle" | "pet"; template: string }
 type Vm = {
   id: number
   organization_id: number
@@ -19,7 +20,9 @@ type Vm = {
   title: string
   busy: boolean
   mounted: boolean
+  running: boolean
 }
+type Template = { name: string; cpus: number; memory: number; disks: number; disk_size: number }
 
 let vms: Vm[] = []
 const subscribers = new Set<() => void>()
@@ -51,7 +54,13 @@ setVms((await rpc.call("list_vms")) as Vm[])
 const tab =
   "h-full flex-none rounded-t-lg rounded-b-none px-3 focus-visible:border-transparent focus-visible:ring-0 focus-visible:outline-none"
 
-function Indicator({ busy }: { busy: boolean }) {
+function Indicator({ busy, running, pending }: { busy: boolean; running: boolean; pending: boolean }) {
+  if (pending) {
+    return <LoaderCircle aria-label="Pending" className="animate-spin text-red-600" />
+  }
+  if (!running) {
+    return <Power aria-label="Stopped" className="text-neutral-400" />
+  }
   if (busy) {
     return <LoaderCircle aria-label="Busy" className="animate-spin" />
   }
@@ -69,9 +78,15 @@ function App() {
   const [visited, setVisited] = useState([firstVm(organizationId)])
   const [renaming, setRenaming] = useState<number>()
   const [adding, setAdding] = useState(false)
+  const [creating, setCreating] = useState(false)
+  const [pending, setPending] = useState<number[]>([])
+  const [templates, setTemplates] = useState<Template[]>([])
+  const [template, setTemplate] = useState<string>()
   const [error, setError] = useState<string>()
   const current = currentVms[organizationId] ?? firstVm(organizationId)
-  const cattle = organizations.find((organization) => String(organization.id) === organizationId)?.type === "cattle"
+  const organization = organizations.find((organization) => String(organization.id) === organizationId)
+  const cattle = organization?.type === "cattle"
+  const chosen = templates.find((item) => item.name === template)
   const ownVms = list.filter((vm) => String(vm.organization_id) === organizationId)
 
   function visit(vmId: string) {
@@ -96,6 +111,22 @@ function App() {
   function openDialog(open: boolean) {
     setAdding(open)
     setError(undefined)
+    setTemplates([])
+    setTemplate(undefined)
+    if (!open) {
+      return
+    }
+    rpc
+      .call("list_templates", { organization_id: Number(organizationId) })
+      .then((result) => {
+        const items = result as Template[]
+        setTemplates(items)
+        setTemplate(items[0]?.name)
+        if (items.length === 0) {
+          setError(`No template matches ${organization?.template}`)
+        }
+      })
+      .catch((failure: Error) => setError(failure.message))
   }
 
   function defaultName() {
@@ -107,18 +138,39 @@ function App() {
 
   async function create(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    const name = new FormData(event.currentTarget).get("name") as string
+    const data = new FormData(event.currentTarget)
+    setCreating(true)
+    setError(undefined)
     try {
-      const vm = (await rpc.call("create_vm", { organization_id: Number(organizationId), name })) as Vm
+      const vm = (await rpc.call("create_vm", {
+        organization_id: Number(organizationId),
+        name: data.get("name") as string,
+        template,
+        cpus: Number(data.get("cpus")),
+        memory: Math.round(Number(data.get("memory")) * 1024),
+        disks: Number(data.get("disks")),
+        disk_size: Number(data.get("disk_size")),
+      })) as Vm
       setAdding(false)
       selectVm(String(vm.id))
     } catch (failure) {
       setError((failure as Error).message)
     }
+    setCreating(false)
   }
 
-  function mount(id: number) {
-    rpc.call("mount_vm", { id }).catch((failure: Error) => alert(failure.message))
+  function act(method: string, params?: object) {
+    rpc.call(method, params).catch((failure: Error) => alert(failure.message))
+  }
+
+  async function power(method: string, id: number) {
+    setPending((ids) => [...ids, id])
+    try {
+      await rpc.call(method, { id })
+    } catch (failure) {
+      alert((failure as Error).message)
+    }
+    setPending((ids) => ids.filter((pendingId) => pendingId !== id))
   }
 
   return (
@@ -131,10 +183,22 @@ function App() {
               value={String(organization.id)}
               className={`${tab} text-white/80 hover:text-white aria-selected:bg-[#d3e3fd] aria-selected:text-foreground`}
             >
-              <Indicator busy={list.some((vm) => vm.organization_id === organization.id && vm.busy)} />
+              <Indicator
+                busy={list.some((vm) => vm.organization_id === organization.id && vm.busy)}
+                running
+                pending={false}
+              />
               {organization.title}
             </TabsTrigger>
           ))}
+          <button
+            type="button"
+            aria-label="Refresh"
+            onClick={() => act("refresh_vms")}
+            className="-mt-[3px] ml-auto flex w-7 items-center justify-center self-stretch rounded-md text-white/80 hover:text-white"
+          >
+            <RefreshCw className="size-4" />
+          </button>
         </TabsList>
       </Tabs>
       <Tabs value={current} onValueChange={selectVm} className="min-h-0 flex-1 gap-0">
@@ -158,14 +222,19 @@ function App() {
                     value={String(vm.id)}
                     className={`${tab} text-neutral-600 hover:bg-[#a8c7fa] data-[state=open]:bg-[#a8c7fa] aria-selected:bg-[#f5f5f5] aria-selected:hover:bg-[#a8c7fa] aria-selected:text-foreground`}
                   >
-                    <Indicator busy={vm.busy} />
+                    <Indicator busy={vm.busy} running={vm.running} pending={pending.includes(vm.id)} />
                     {vm.mounted && <HardDrive aria-label="Mounted" />}
                     {vm.title}
                   </TabsTrigger>
                 </ContextMenuTrigger>
                 <ContextMenuContent>
                   <ContextMenuItem onSelect={() => setRenaming(vm.id)}>Rename</ContextMenuItem>
-                  {cattle && <ContextMenuItem onSelect={() => mount(vm.id)}>Mount</ContextMenuItem>}
+                  {cattle && <ContextMenuItem onSelect={() => act("mount_vm", { id: vm.id })}>Mount</ContextMenuItem>}
+                  {vm.running ? (
+                    <ContextMenuItem onSelect={() => power("stop_vm", vm.id)}>Stop</ContextMenuItem>
+                  ) : (
+                    <ContextMenuItem onSelect={() => power("start_vm", vm.id)}>Start</ContextMenuItem>
+                  )}
                 </ContextMenuContent>
               </ContextMenu>
             ),
@@ -191,21 +260,61 @@ function App() {
         <DialogContent aria-describedby={undefined}>
           <DialogTitle>New VM</DialogTitle>
           <form onSubmit={create} className="flex flex-col gap-3">
-            <label className="flex flex-col gap-1 text-sm">
-              Name
-              <Input name="name" autoFocus defaultValue={defaultName()} aria-invalid={error !== undefined} />
-            </label>
+            <fieldset disabled={creating} className="flex flex-col gap-3">
+              <label className="flex flex-col gap-1 text-sm">
+                Name
+                <Input name="name" autoFocus defaultValue={defaultName()} aria-invalid={error !== undefined} />
+              </label>
+              <div className="flex flex-col gap-1 text-sm">
+                Template
+                <Select value={template ?? ""} onValueChange={setTemplate}>
+                  <SelectTrigger aria-label="Template" className="w-full">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {templates.map((item) => (
+                      <SelectItem key={item.name} value={item.name}>
+                        {item.name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div key={template} className="grid grid-cols-2 gap-3">
+                <label className="flex flex-col gap-1 text-sm">
+                  CPUs
+                  <Input name="cpus" type="number" min={1} defaultValue={chosen?.cpus} />
+                </label>
+                <label className="flex flex-col gap-1 text-sm">
+                  Memory (GB)
+                  <Input name="memory" type="number" min={2} step={2} defaultValue={chosen && chosen.memory / 1024} />
+                </label>
+                <label className="flex flex-col gap-1 text-sm">
+                  Disks
+                  <Input name="disks" type="number" min={1} defaultValue={chosen?.disks} />
+                </label>
+                <label className="flex flex-col gap-1 text-sm">
+                  Disk size (GB)
+                  <Input name="disk_size" type="number" min={1} defaultValue={chosen?.disk_size} />
+                </label>
+              </div>
+            </fieldset>
             {error && (
               <p role="alert" className="text-sm text-destructive">
                 {error}
               </p>
             )}
-            <button
-              type="submit"
-              className="self-end rounded-4xl bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:bg-primary/90"
-            >
-              Create
-            </button>
+            {creating ? (
+              <LoaderCircle aria-label="Creating" className="self-end animate-spin" />
+            ) : (
+              <button
+                type="submit"
+                disabled={template === undefined}
+                className="self-end rounded-4xl bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
+              >
+                Create
+              </button>
+            )}
           </form>
         </DialogContent>
       </Dialog>

@@ -26,7 +26,7 @@ async def is_busy(fetch_statuses: FetchStatuses, ip: str) -> bool:
 async def poll_once(context: Context, fetch_statuses: FetchStatuses) -> None:
     async with context.sessionmaker() as session:
         vms = await session.scalars(select(Vm))
-        polled = [(vm, vm.ip) for vm in vms if vm.ip is not None]
+        polled = [(vm, vm.ip) for vm in vms if vm.ip is not None and context.running.get(vm.id, False)]
     results = await asyncio.gather(*(is_busy(fetch_statuses, ip) for _, ip in polled))
     for (vm, _), busy in zip(polled, results):
         if context.busy.get(vm.id, False) != busy:

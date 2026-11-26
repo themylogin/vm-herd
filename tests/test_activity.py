@@ -4,16 +4,18 @@ from sqlalchemy import create_engine
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.orm import Session
 
-from tests.conftest import FakeVmHerdFs, add_organization, add_vms
+from tests.conftest import FakeVmHerdFs, FakeVmHerdVm, add_organization, add_vms
 from vm_herd import activity
 from vm_herd.api import Context, VmJson
 from vm_herd.codeg import ConversationStatus
 from vm_herd.models import Vm
 
 
-def context_for(database_path: str) -> Context:
+def context_for(database_path: str, *running: int) -> Context:
     sessionmaker = async_sessionmaker(create_async_engine(f"sqlite+aiosqlite:///{database_path}"))
-    return Context(sessionmaker, "/srv/vm-herd", "/tmp/workdir", FakeVmHerdFs())
+    context = Context(sessionmaker, "/srv/vm-herd", "/tmp/workdir", FakeVmHerdFs(), FakeVmHerdVm())
+    context.running = dict.fromkeys(running, True)
+    return context
 
 
 @pytest.mark.anyio
@@ -26,9 +28,9 @@ def context_for(database_path: str) -> Context:
     ],
 )
 async def test_busy_rule(database_path: str, statuses: list[ConversationStatus], busy: bool) -> None:
-    add_organization(database_path, "truenas", "TrueNAS", 0, "cattle", "/home/themylogin/Dev/truenas")
+    add_organization(database_path, "truenas", "TrueNAS", 0, "cattle", "TrueNAS-*", "/home/themylogin/Dev/truenas")
     add_vms(database_path, 1, "192.168.0.254")
-    context = context_for(database_path)
+    context = context_for(database_path, 1)
 
     async def fetch_statuses(ip: str) -> list[ConversationStatus]:
         return statuses
@@ -42,9 +44,9 @@ async def test_busy_rule(database_path: str, statuses: list[ConversationStatus],
 async def test_failed_request_is_not_busy_and_logs_a_warning(
     database_path: str, caplog: pytest.LogCaptureFixture
 ) -> None:
-    add_organization(database_path, "truenas", "TrueNAS", 0, "cattle", "/home/themylogin/Dev/truenas")
+    add_organization(database_path, "truenas", "TrueNAS", 0, "cattle", "TrueNAS-*", "/home/themylogin/Dev/truenas")
     add_vms(database_path, 1, "192.168.0.254")
-    context = context_for(database_path)
+    context = context_for(database_path, 1)
     context.busy[1] = True
 
     async def fetch_statuses(ip: str) -> list[ConversationStatus]:
@@ -58,9 +60,9 @@ async def test_failed_request_is_not_busy_and_logs_a_warning(
 
 @pytest.mark.anyio
 async def test_notifies_only_on_change(database_path: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    add_organization(database_path, "truenas", "TrueNAS", 0, "cattle", "/home/themylogin/Dev/truenas")
+    add_organization(database_path, "truenas", "TrueNAS", 0, "cattle", "TrueNAS-*", "/home/themylogin/Dev/truenas")
     add_vms(database_path, 1, "192.168.0.254")
-    context = context_for(database_path)
+    context = context_for(database_path, 1)
     sent: list[VmJson] = []
 
     async def record(context: Context, method: str, vm: VmJson) -> None:
@@ -86,15 +88,16 @@ async def test_notifies_only_on_change(database_path: str, monkeypatch: pytest.M
             "title": "192.168.0.254",
             "busy": True,
             "mounted": False,
+            "running": True,
         }
     ]
 
 
 @pytest.mark.anyio
 async def test_new_row_is_polled_in_the_next_cycle(database_path: str) -> None:
-    add_organization(database_path, "truenas", "TrueNAS", 0, "cattle", "/home/themylogin/Dev/truenas")
+    add_organization(database_path, "truenas", "TrueNAS", 0, "cattle", "TrueNAS-*", "/home/themylogin/Dev/truenas")
     add_vms(database_path, 1, "192.168.0.254")
-    context = context_for(database_path)
+    context = context_for(database_path, 1)
     polled: list[str] = []
 
     async def fetch_statuses(ip: str) -> list[ConversationStatus]:
@@ -103,6 +106,7 @@ async def test_new_row_is_polled_in_the_next_cycle(database_path: str) -> None:
 
     await activity.poll_once(context, fetch_statuses)
     add_vms(database_path, 1, "192.168.0.198")
+    context.running[2] = True
     await activity.poll_once(context, fetch_statuses)
 
     assert polled == ["192.168.0.254", "192.168.0.254", "192.168.0.198"]
@@ -110,12 +114,29 @@ async def test_new_row_is_polled_in_the_next_cycle(database_path: str) -> None:
 
 @pytest.mark.anyio
 async def test_vm_without_ip_is_not_polled_and_not_busy(database_path: str) -> None:
-    add_organization(database_path, "truenas", "TrueNAS", 0, "cattle", "/home/themylogin/Dev/truenas")
+    add_organization(database_path, "truenas", "TrueNAS", 0, "cattle", "TrueNAS-*", "/home/themylogin/Dev/truenas")
     add_vms(database_path, 1, "192.168.0.254")
     with Session(create_engine(f"sqlite:///{database_path}")) as session:
         session.add(Vm(organization_id=1, name="no-ip", ip=None, title="no-ip"))
         session.commit()
-    context = context_for(database_path)
+    context = context_for(database_path, 1)
+    polled: list[str] = []
+
+    async def fetch_statuses(ip: str) -> list[ConversationStatus]:
+        polled.append(ip)
+        return ["in_progress"]
+
+    await activity.poll_once(context, fetch_statuses)
+
+    assert polled == ["192.168.0.254"]
+    assert context.busy == {1: True}
+
+
+@pytest.mark.anyio
+async def test_stopped_vm_is_not_polled_and_not_busy(database_path: str) -> None:
+    add_organization(database_path, "truenas", "TrueNAS", 0, "cattle", "TrueNAS-*", "/home/themylogin/Dev/truenas")
+    add_vms(database_path, 1, "192.168.0.254", "192.168.0.253")
+    context = context_for(database_path, 1)
     polled: list[str] = []
 
     async def fetch_statuses(ip: str) -> list[ConversationStatus]:

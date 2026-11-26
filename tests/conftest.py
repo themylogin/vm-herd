@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 
 from vm_herd.models import Organization, Vm
 from vm_herd.vm_herd_fs import MountJson, MountType, VmHerdFs
+from vm_herd.vm_herd_vm import DaemonTemplateJson, MachineJson, VmHerdVm
 
 
 @pytest.fixture
@@ -23,9 +24,9 @@ def database_path(tmp_path: str, monkeypatch: pytest.MonkeyPatch) -> str:
     return path
 
 
-def add_organization(database_path: str, name: str, title: str, order: int, type: str, dst: str) -> None:
+def add_organization(database_path: str, name: str, title: str, order: int, type: str, template: str, dst: str) -> None:
     with Session(create_engine(f"sqlite:///{database_path}")) as session:
-        session.add(Organization(name=name, title=title, order=order, type=type, dst=dst))
+        session.add(Organization(name=name, title=title, order=order, type=type, template=template, dst=dst))
         session.commit()
 
 
@@ -50,3 +51,66 @@ class FakeVmHerdFs(VmHerdFs):
         if self.error is not None:
             raise self.error
         return self.items
+
+
+class FakeVmHerdVm(VmHerdVm):
+    def __init__(self) -> None:
+        self.templates: list[DaemonTemplateJson] = []
+        self.machines: list[MachineJson] = []
+        self.error: Exception | None = None
+        self.create_error: Exception | None = None
+        self.calls: list[tuple[str, dict[str, object]]] = []
+
+    async def list_templates(self) -> list[DaemonTemplateJson]:
+        if self.error is not None:
+            raise self.error
+        return self.templates
+
+    async def list_vms(self) -> list[MachineJson]:
+        if self.error is not None:
+            raise self.error
+        return self.machines
+
+    async def create_vm(
+        self,
+        name: str,
+        template: str,
+        os_type: str,
+        cpus: int,
+        memory: int,
+        disks: int,
+        disk_size: int,
+        bridge_adapter: str,
+        efi: bool,
+    ) -> MachineJson:
+        self.calls.append(
+            (
+                "create_vm",
+                {
+                    "name": name,
+                    "template": template,
+                    "os_type": os_type,
+                    "cpus": cpus,
+                    "memory": memory,
+                    "disks": disks,
+                    "disk_size": disk_size,
+                    "bridge_adapter": bridge_adapter,
+                    "efi": efi,
+                },
+            )
+        )
+        if self.create_error is not None:
+            raise self.create_error
+        machine: MachineJson = {"name": name, "state": "poweroff"}
+        self.machines.append(machine)
+        return machine
+
+    async def start_vm(self, name: str) -> None:
+        self.calls.append(("start_vm", {"name": name}))
+        if self.error is not None:
+            raise self.error
+
+    async def stop_vm(self, name: str) -> None:
+        self.calls.append(("stop_vm", {"name": name}))
+        if self.error is not None:
+            raise self.error

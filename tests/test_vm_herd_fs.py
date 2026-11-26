@@ -3,7 +3,8 @@ import json
 import httpx2
 import pytest
 
-from vm_herd.vm_herd_fs import VmHerdFs, VmHerdFsError
+from vm_herd.jsonrpc import JsonRpcError
+from vm_herd.vm_herd_fs import VmHerdFs
 
 
 def daemon(requests: list[httpx2.Request], body: object) -> httpx2.MockTransport:
@@ -39,7 +40,7 @@ async def test_mount_posts_a_jsonrpc_request_to_api() -> None:
 async def test_jsonrpc_error_raises_with_the_daemon_message() -> None:
     body = {"jsonrpc": "2.0", "id": 1, "error": {"code": -32602, "message": "dst: not a directory"}}
     async with httpx2.AsyncClient(transport=daemon([], body)) as http:
-        with pytest.raises(VmHerdFsError, match="^dst: not a directory$"):
+        with pytest.raises(JsonRpcError, match="^dst: not a directory$"):
             await VmHerdFs("http://192.168.0.10:8742", http).mount("cattle", "/a", "/b")
 
 

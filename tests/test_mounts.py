@@ -2,7 +2,7 @@ import httpx2
 import pytest
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from tests.conftest import FakeVmHerdFs, add_organization, add_vms
+from tests.conftest import FakeVmHerdFs, FakeVmHerdVm, add_organization, add_vms
 from vm_herd.api import Context
 from vm_herd.mounts import load_mounted
 from vm_herd.vm_herd_fs import MountJson
@@ -12,12 +12,12 @@ TRUENAS_DST = "/home/themylogin/Dev/truenas"
 
 def context_for(database_path: str, fs: FakeVmHerdFs) -> Context:
     sessionmaker = async_sessionmaker(create_async_engine(f"sqlite+aiosqlite:///{database_path}"))
-    return Context(sessionmaker, "/srv/vm-herd", "/tmp/workdir", fs)
+    return Context(sessionmaker, "/srv/vm-herd", "/tmp/workdir", fs, FakeVmHerdVm())
 
 
 def seed(database_path: str) -> None:
-    add_organization(database_path, "truenas", "TrueNAS", 0, "cattle", "/home/themylogin/Dev/truenas")
-    add_organization(database_path, "personal", "Personal", 1, "pet", "/home/themylogin/Dev/%s")
+    add_organization(database_path, "truenas", "TrueNAS", 0, "cattle", "TrueNAS-*", "/home/themylogin/Dev/truenas")
+    add_organization(database_path, "personal", "Personal", 1, "pet", "Ubuntu-CLI", "/home/themylogin/Dev/%s")
     add_vms(database_path, 1, "192.168.0.254", "192.168.0.253")
     add_vms(database_path, 2, "workstation")
 

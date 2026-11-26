@@ -73,10 +73,10 @@ def test_missing_dst_directory_is_accepted(tmp_path: Path) -> None:
     assert config.organizations["personal"].dst == "/nonexistent/%s"
 
 
-def organizations(database_path: str) -> list[tuple[int, str, str, int, str, str]]:
+def organizations(database_path: str) -> list[tuple[int, str, str, int, str, str, str]]:
     with Session(create_engine(f"sqlite:///{database_path}")) as session:
         rows = session.scalars(select(Organization).order_by(Organization.id))
-        return [(row.id, row.name, row.title, row.order, row.type, row.dst) for row in rows]
+        return [(row.id, row.name, row.title, row.order, row.type, row.template, row.dst) for row in rows]
 
 
 def sync(database_path: str, tmp_path: Path, text: str) -> None:
@@ -88,8 +88,8 @@ def test_sync_inserts_new_organizations_in_file_order(database_path: str, tmp_pa
     sync(database_path, tmp_path, EXAMPLE)
 
     assert organizations(database_path) == [
-        (1, "truenas", "TrueNAS", 0, "cattle", "/home/themylogin/Dev/truenas"),
-        (2, "personal", "Personal", 1, "pet", "/home/themylogin/Dev/%s"),
+        (1, "truenas", "TrueNAS", 0, "cattle", "TrueNAS-*", "/home/themylogin/Dev/truenas"),
+        (2, "personal", "Personal", 1, "pet", "Ubuntu-CLI", "/home/themylogin/Dev/%s"),
     ]
 
 
@@ -115,8 +115,8 @@ organizations:
     )
 
     assert organizations(database_path) == [
-        (1, "truenas", "iX", 1, "cattle", "/home/themylogin/Dev/truenas"),
-        (2, "personal", "Personal", 0, "pet", "/home/themylogin/Dev/%s"),
+        (1, "truenas", "iX", 1, "cattle", "TrueNAS-*", "/home/themylogin/Dev/truenas"),
+        (2, "personal", "Personal", 0, "pet", "Ubuntu-CLI", "/home/themylogin/Dev/%s"),
     ]
 
 
@@ -125,7 +125,31 @@ def test_sync_updates_dst(database_path: str, tmp_path: Path) -> None:
 
     sync(database_path, tmp_path, EXAMPLE.replace("dst: /home/themylogin/Dev/truenas", "dst: /home/themylogin/Dev/ix"))
 
-    assert organizations(database_path)[0] == (1, "truenas", "TrueNAS", 0, "cattle", "/home/themylogin/Dev/ix")
+    assert organizations(database_path)[0] == (
+        1,
+        "truenas",
+        "TrueNAS",
+        0,
+        "cattle",
+        "TrueNAS-*",
+        "/home/themylogin/Dev/ix",
+    )
+
+
+def test_sync_updates_template(database_path: str, tmp_path: Path) -> None:
+    sync(database_path, tmp_path, EXAMPLE)
+
+    sync(database_path, tmp_path, EXAMPLE.replace('template: "TrueNAS-*"', 'template: "TrueNAS-25.*"'))
+
+    assert organizations(database_path)[0] == (
+        1,
+        "truenas",
+        "TrueNAS",
+        0,
+        "cattle",
+        "TrueNAS-25.*",
+        "/home/themylogin/Dev/truenas",
+    )
 
 
 def test_sync_keeps_organizations_removed_from_the_file(database_path: str, tmp_path: Path) -> None:
@@ -134,6 +158,6 @@ def test_sync_keeps_organizations_removed_from_the_file(database_path: str, tmp_
     sync(database_path, tmp_path, EXAMPLE.split("  personal:")[0])
 
     assert organizations(database_path) == [
-        (1, "truenas", "TrueNAS", 0, "cattle", "/home/themylogin/Dev/truenas"),
-        (2, "personal", "Personal", 1, "pet", "/home/themylogin/Dev/%s"),
+        (1, "truenas", "TrueNAS", 0, "cattle", "TrueNAS-*", "/home/themylogin/Dev/truenas"),
+        (2, "personal", "Personal", 1, "pet", "Ubuntu-CLI", "/home/themylogin/Dev/%s"),
     ]

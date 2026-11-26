@@ -23,12 +23,32 @@ def daemon_requests() -> list[dict[str, Any]]:
     return requests
 
 
-def ensure_vm(organization_id: int, name: str) -> None:
+def set_vm_daemon(**state: Any) -> None:
+    httpx2.post("http://vm-herd-vm:8743/control/state", json=state).raise_for_status()
+
+
+def vm_daemon_requests() -> list[dict[str, Any]]:
+    requests: list[dict[str, Any]] = httpx2.get("http://vm-herd-vm:8743/control/requests").json()
+    return requests
+
+
+def rpc(method: str, params: dict[str, Any]) -> None:
     with connect("ws://frontend/rpc") as socket:
-        params = {"organization_id": organization_id, "name": name}
-        socket.send(json.dumps({"jsonrpc": "2.0", "method": "create_vm", "params": params, "id": 1}))
+        socket.send(json.dumps({"jsonrpc": "2.0", "method": method, "params": params, "id": 1}))
         while "id" not in json.loads(socket.recv()):
             pass
+
+
+def ensure_vm(organization_id: int, name: str) -> None:
+    params = {"template": "Four", "cpus": 4, "memory": 6144, "disks": 6, "disk_size": 16}
+    rpc("create_vm", {"organization_id": organization_id, "name": name, **params})
+
+
+STOPPED_ELEVEN = [
+    {"name": "one-172.30.0.11", "state": "poweroff", "mac": "08:00:27:00:00:11"},
+    {"name": "one-172.30.0.12", "state": "running", "mac": "08:00:27:00:00:12"},
+    {"name": "two-172.30.0.13", "state": "running", "mac": "08:00:27:00:00:13"},
+]
 
 
 @pytest.fixture(autouse=True)
@@ -37,6 +57,8 @@ def reset() -> Iterator[None]:
     set_statuses("172.30.0.12", [])
     set_statuses("172.30.0.13", [])
     set_daemon(None)
+    set_vm_daemon()
+    rpc("refresh_vms", {})
     with connect("ws://frontend/rpc") as socket:
         for id, ip in [(1, "172.30.0.11"), (2, "172.30.0.12"), (3, "172.30.0.13")]:
             socket.send(json.dumps({"jsonrpc": "2.0", "method": "rename_vm", "params": {"id": id, "title": ip}}))
@@ -59,6 +81,15 @@ def open_page(page: Page) -> None:
 def open_add_dialog(page: Page) -> Locator:
     page.get_by_role("button", name="Add VM").click()
     return page.get_by_role("textbox", name="Name")
+
+
+def field(page: Page, label: str) -> Locator:
+    return page.get_by_role("spinbutton", name=label)
+
+
+def choose_menu_item(tab: Locator, page: Page, item: str) -> None:
+    tab.click(button="right")
+    page.get_by_role("menuitem", name=item).click()
 
 
 def rename_first_tab(page: Page, title: str) -> None:
@@ -309,3 +340,165 @@ def test_pet_vm_menu_has_no_mount_item(page: Page) -> None:
 
     expect(page.get_by_role("menuitem", name="Rename")).to_be_visible()
     expect(page.get_by_role("menuitem", name="Mount")).to_have_count(0)
+
+
+def test_dialog_fills_the_fields_from_the_first_template_and_refills_on_change(page: Page) -> None:
+    open_page(page)
+
+    open_add_dialog(page)
+
+    expect(page.get_by_role("combobox", name="Template")).to_have_text("One-25.04")
+    expect(field(page, "CPUs")).to_have_value("2")
+    expect(field(page, "Memory (GB)")).to_have_value("4")
+    expect(field(page, "Disks")).to_have_value("2")
+    expect(field(page, "Disk size (GB)")).to_have_value("8")
+
+    field(page, "CPUs").fill("8")
+    page.get_by_role("combobox", name="Template").click()
+    page.get_by_role("option", name="One-25.10").click()
+
+    expect(field(page, "CPUs")).to_have_value("4")
+    expect(field(page, "Memory (GB)")).to_have_value("6")
+    expect(field(page, "Disks")).to_have_value("6")
+    expect(field(page, "Disk size (GB)")).to_have_value("16")
+
+
+def test_create_sends_the_fields_and_the_new_tab_is_stopped(page: Page) -> None:
+    open_page(page)
+    organization_tabs(page).nth(3).click()
+
+    open_add_dialog(page).fill("sized-box")
+    expect(page.get_by_role("combobox", name="Template")).to_have_text("Four")
+    field(page, "CPUs").fill("2")
+    field(page, "Memory (GB)").fill("2")
+    field(page, "Disks").fill("3")
+    field(page, "Disk size (GB)").fill("32")
+    page.keyboard.press("Enter")
+
+    expect(page.get_by_role("dialog")).to_have_count(0)
+    created = vm_tabs(page).filter(has_text="sized-box")
+    expect(created.get_by_label("Stopped")).to_be_visible()
+    assert [request["params"] for request in vm_daemon_requests() if request["method"] == "create_vm"] == [
+        {
+            "name": "four-sized-box",
+            "template": "Four",
+            "os_type": "Debian_64",
+            "cpus": 2,
+            "memory": 2048,
+            "disks": 3,
+            "disk_size": 32,
+            "bridge_adapter": "enp3s0",
+            "efi": True,
+        }
+    ]
+
+
+def test_machine_creation_error_keeps_the_dialog_open_with_the_message(page: Page) -> None:
+    set_vm_daemon(errors={"create_vm": "VBoxManage: error"})
+    open_page(page)
+    organization_tabs(page).nth(3).click()
+    count = vm_tabs(page).count()
+
+    open_add_dialog(page).fill("never-made")
+    page.keyboard.press("Enter")
+
+    expect(page.get_by_role("alert")).to_have_text("VBoxManage: error")
+    expect(page.get_by_role("dialog")).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(vm_tabs(page)).to_have_count(count)
+
+
+def test_no_matching_template_shows_a_message_and_disables_create(page: Page) -> None:
+    open_page(page)
+    organization_tabs(page).nth(2).click()
+
+    open_add_dialog(page)
+
+    expect(page.get_by_role("alert")).to_have_text("No template matches Three")
+    expect(page.get_by_role("button", name="Create")).to_be_disabled()
+
+
+def test_stop_and_start_from_the_menu(page: Page) -> None:
+    open_page(page)
+    first = vm_tabs(page).first
+    expect(first.get_by_label("Idle")).to_be_visible()
+
+    choose_menu_item(first, page, "Stop")
+
+    expect(first.get_by_label("Stopped")).to_be_visible()
+    assert [r["params"] for r in vm_daemon_requests() if r["method"] == "stop_vm"] == [{"name": "one-172.30.0.11"}]
+    first.click(button="right")
+    expect(page.get_by_role("menuitem", name="Start")).to_be_visible()
+    expect(page.get_by_role("menuitem", name="Stop")).to_have_count(0)
+
+    page.get_by_role("menuitem", name="Start").click()
+
+    expect(first.get_by_label("Idle")).to_be_visible()
+    assert [r["params"] for r in vm_daemon_requests() if r["method"] == "start_vm"] == [{"name": "one-172.30.0.11"}]
+
+
+def test_pending_start_or_stop_shows_a_red_spinner(page: Page) -> None:
+    set_vm_daemon(delays={"stop_vm": 2})
+    open_page(page)
+    first = vm_tabs(page).first
+
+    choose_menu_item(first, page, "Stop")
+
+    expect(first.get_by_label("Pending")).to_be_visible()
+    expect(first.get_by_label("Pending")).to_have_class(re.compile(r"text-red-600"))
+    expect(first.get_by_label("Stopped")).to_be_visible(timeout=5000)
+    expect(first.get_by_label("Pending")).to_have_count(0)
+
+
+def test_running_vm_menu_has_stop_and_no_start(page: Page) -> None:
+    open_page(page)
+
+    vm_tabs(page).first.click(button="right")
+
+    expect(page.get_by_role("menuitem", name="Stop")).to_be_visible()
+    expect(page.get_by_role("menuitem", name="Start")).to_have_count(0)
+
+
+def test_start_error_shows_an_alert_and_keeps_the_icon(page: Page) -> None:
+    set_vm_daemon(machines=STOPPED_ELEVEN, errors={"start_vm": "name: unknown machine 'one-172.30.0.11'"})
+    rpc("refresh_vms", {})
+    messages: list[str] = []
+
+    def record_alert(dialog: Dialog) -> None:
+        messages.append(dialog.message)
+        dialog.accept()
+
+    page.on("dialog", record_alert)
+    open_page(page)
+    first = vm_tabs(page).first
+    expect(first.get_by_label("Stopped")).to_be_visible()
+
+    choose_menu_item(first, page, "Start")
+
+    expect(page.get_by_role("menuitem", name="Start")).to_have_count(0)
+    assert messages == ["name: unknown machine 'one-172.30.0.11'"]
+    expect(first.get_by_label("Stopped")).to_be_visible()
+
+
+def test_refresh_shows_a_machine_that_stopped_outside_vm_herd(page: Page) -> None:
+    open_page(page)
+    first = vm_tabs(page).first
+    expect(first.get_by_label("Idle")).to_be_visible()
+    set_vm_daemon(machines=STOPPED_ELEVEN)
+
+    page.get_by_role("button", name="Refresh").click()
+
+    expect(first.get_by_label("Stopped")).to_be_visible()
+    expect(vm_tabs(page).nth(1).get_by_label("Idle")).to_be_visible()
+
+
+def test_refresh_error_shows_an_alert(page: Page) -> None:
+    set_vm_daemon(errors={"list_vms": "Connection refused"})
+    open_page(page)
+
+    with page.expect_event("dialog") as alert:
+        page.get_by_role("button", name="Refresh").click()
+
+    assert alert.value.message == "Connection refused"
+    alert.value.accept()
+    expect(vm_tabs(page).first.get_by_label("Idle")).to_be_visible()

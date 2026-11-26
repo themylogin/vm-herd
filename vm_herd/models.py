@@ -14,6 +14,7 @@ class Organization(Base):
     title: Mapped[str]
     order: Mapped[int]
     type: Mapped[str]
+    template: Mapped[str]
     dst: Mapped[str]
 
 
