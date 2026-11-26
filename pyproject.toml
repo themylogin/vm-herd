@@ -7,6 +7,8 @@ dependencies = [
     "alembic",
     "httpx2",
     "jsonrpcserver",
+    "pydantic",
+    "pyyaml",
     "sqlalchemy[asyncio]",
     "starlette",
     "uvicorn[standard]",
@@ -18,6 +20,7 @@ dev = [
     "pytest",
     "pytest-playwright",
     "ruff",
+    "types-pyyaml",
 ]
 
 [tool.ruff]

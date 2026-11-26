@@ -5,7 +5,7 @@ services:
       target: runtime
     command: ["alembic", "upgrade", "head"]
     volumes:
-      - data:/data
+      - ${DATA_DIR:?}:/data
 
   backend:
     build:
@@ -14,7 +14,7 @@ services:
     environment:
       CODEG_BEARER: ${CODEG_BEARER:?}
     volumes:
-      - data:/data
+      - ${DATA_DIR:?}:/data
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -31,9 +31,9 @@ services:
     build:
       context: .
       target: runtime
-    command: ["python", "-m", "vm_herd.seed", "192.168.0.254", "192.168.0.198"]
+    command: ["python", "-m", "vm_herd.seed", "truenas=192.168.0.254", "personal=192.168.0.198"]
     volumes:
-      - data:/data
+      - ${DATA_DIR:?}:/data
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -43,6 +43,3 @@ services:
     build:
       context: .
       target: test
-
-volumes:
-  data:

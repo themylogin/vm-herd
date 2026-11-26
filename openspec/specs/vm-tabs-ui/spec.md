@@ -7,15 +7,15 @@ Defines the browser page that shows one tab per VM, the codeg workspace of the c
 ## Requirements
 
 ### Requirement: Tab list
-The page SHALL show one tab per VM in `list_vms` order. Each tab label SHALL be the VM title. The page SHALL be served on host port 3081.
+The page SHALL show one tab per VM of the selected organization, in `list_vms` order. Each tab label SHALL be the VM title. The page SHALL be served on host port 3081.
 
 #### Scenario: Page load
-- **GIVEN** the table has two VMs
+- **GIVEN** the first organization has two VMs
 - **WHEN** the user opens `http://localhost:3081/`
-- **THEN** the page shows two tabs with the VM titles
+- **THEN** the page shows two VM tabs with the VM titles
 
 ### Requirement: Current tab
-Exactly one tab SHALL be current. On load the first tab SHALL be current. A click on a tab SHALL make it current. The current tab SHALL show `http://<ip>:3080/workspace` of its VM in an iframe.
+Each organization SHALL have exactly one current VM tab, if it has VMs. On the first visit to an organization, its first VM tab SHALL be current. A click on a VM tab SHALL make it current. A return to an organization SHALL show its last current VM tab. The current tab SHALL show `http://<ip>:3080/workspace` of its VM in an iframe.
 
 #### Scenario: Switch tab
 - **GIVEN** the first tab is current
@@ -27,6 +27,11 @@ Exactly one tab SHALL be current. On load the first tab SHALL be current. A clic
 - **GIVEN** the user worked in the iframe of the first VM
 - **WHEN** the user switches to the second tab and back
 - **THEN** the iframe of the first VM was not reloaded
+
+#### Scenario: Return to an organization
+- **GIVEN** the second VM tab of `truenas` is current
+- **WHEN** the user selects `personal` and then `truenas` again
+- **THEN** the second VM tab of `truenas` is current, and its iframe was not reloaded
 
 ### Requirement: Busy indicator
 Left of the tab label, the page SHALL show a spinner when the VM is busy and a green checkmark when it is not busy. The indicator SHALL follow `vm_updated` notifications without a page reload.
@@ -60,3 +65,29 @@ The page SHALL not contain or request the codeg secret. All codeg API calls SHAL
 #### Scenario: No secret in the browser
 - **WHEN** the page loads and runs
 - **THEN** no response to the browser from vm-herd contains the value of `CODEG_BEARER`
+
+### Requirement: Organization selector
+Above the VM tabs, the page SHALL show one tab per organization in `list_organizations` order. Each label SHALL be the organization title. On load the first organization SHALL be selected. A click on an organization tab SHALL select it.
+
+#### Scenario: Select an organization
+- **GIVEN** `truenas` is selected and has VM `192.168.0.254`
+- **AND** `personal` has VM `192.168.0.198`
+- **WHEN** the user clicks the `Personal` tab
+- **THEN** the VM tabs show only `192.168.0.198`
+
+#### Scenario: Organization without VMs
+- **WHEN** the user selects an organization that has no VMs
+- **THEN** the page shows no VM tabs and no iframe
+
+### Requirement: Organization indicator
+Left of each organization label, the page SHALL show a spinner when at least one VM of the organization is busy. Otherwise it SHALL show a green checkmark. The indicator SHALL follow `vm_updated` notifications without a page reload.
+
+#### Scenario: One VM busy
+- **GIVEN** `truenas` has two VMs and neither is busy
+- **WHEN** one of them becomes busy
+- **THEN** the `TrueNAS` tab shows a spinner
+
+#### Scenario: Busy VM in another organization
+- **GIVEN** `personal` is selected
+- **WHEN** a VM of `truenas` becomes busy
+- **THEN** the `TrueNAS` tab shows a spinner and the `Personal` tab keeps its green checkmark

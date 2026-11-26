@@ -4,7 +4,8 @@ ENV UV_COMPILE_BYTECODE=1 \
     UV_LINK_MODE=copy \
     UV_PROJECT_ENVIRONMENT=/venv \
     PATH=/venv/bin:$PATH \
-    DATABASE_PATH=/data/vm-herd.db
+    DATABASE_PATH=/data/vm-herd.db \
+    CONFIG_PATH=/data/config.yaml
 WORKDIR /app
 COPY pyproject.toml uv.lock ./
 

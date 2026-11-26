@@ -30,7 +30,11 @@ def create_app(database_path: str, fetch_statuses: activity.FetchStatuses) -> St
             async for request in websocket.iter_text():
                 response = await async_dispatch(
                     request,
-                    methods={"list_vms": api.list_vms, "rename_vm": api.rename_vm},
+                    methods={
+                        "list_organizations": api.list_organizations,
+                        "list_vms": api.list_vms,
+                        "rename_vm": api.rename_vm,
+                    },
                     context=context,
                 )
                 if response:

@@ -1,7 +1,14 @@
 name: vm-herd-e2e
 
 services:
+  migrate:
+    volumes:
+      - data:/data
+
   backend:
+    volumes:
+      - data:/data
+      - ./tests/e2e/config.yaml:/data/config.yaml:ro
     environment:
       CODEG_BEARER: e2e-secret
     depends_on:
@@ -13,7 +20,10 @@ services:
 
   seed:
     profiles: !reset []
-    command: ["python", "-m", "vm_herd.seed", "172.30.0.11", "172.30.0.12"]
+    volumes:
+      - data:/data
+      - ./tests/e2e/config.yaml:/data/config.yaml:ro
+    command: ["python", "-m", "vm_herd.seed", "one=172.30.0.11", "one=172.30.0.12", "two=172.30.0.13"]
 
   vm-a:
     build:
@@ -37,6 +47,17 @@ services:
       default:
         ipv4_address: 172.30.0.12
 
+  vm-c:
+    build:
+      context: .
+      target: e2e
+    command: ["python", "tests/e2e/fake_codeg.py"]
+    environment:
+      CODEG_BEARER: e2e-secret
+    networks:
+      default:
+        ipv4_address: 172.30.0.13
+
   e2e:
     build:
       context: .
@@ -45,9 +66,13 @@ services:
       - frontend
       - vm-a
       - vm-b
+      - vm-c
 
 networks:
   default:
     ipam:
       config:
         - subnet: 172.30.0.0/24
+
+volumes:
+  data:
