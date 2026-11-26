@@ -66,6 +66,7 @@ def add_vms(database_path: str, organization_id: int, *ips: str) -> None:
 
 class FakeVmHerdFs(VmHerdFs):
     def __init__(self) -> None:
+        self.squash = {"uid": 1000, "gid": 1000}
         self.items: list[MountJson] = []
         self.error: Exception | None = None
         self.umount_error: Exception | None = None

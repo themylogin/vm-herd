@@ -335,6 +335,21 @@ def test_create_cattle_vm_starts_it_notifies_every_client_and_sends_no_mount(dat
     assert os.path.isdir(f"{Path(database_path).parent}/workdir/truenas/suspicious-cartwright")
 
 
+def test_create_gives_the_work_directory_and_its_parents_to_uid_and_gid(database_path: str) -> None:
+    add_organization(database_path, *TRUENAS)
+    with client(database_path, {}, FakeVmHerdFs(), with_templates()) as test_client:
+        with test_client.websocket_connect("/rpc") as socket:
+            call(socket, "create_vm", {"organization_id": 1, "name": "suspicious-cartwright", **CREATE})
+            assert response(socket)["result"]["name"] == "suspicious-cartwright"
+
+    workdir = f"{Path(database_path).parent}/workdir"
+    owners = [
+        (os.stat(path).st_uid, os.stat(path).st_gid)
+        for path in (workdir, f"{workdir}/truenas", f"{workdir}/truenas/suspicious-cartwright")
+    ]
+    assert owners == [(1000, 1000)] * 3
+
+
 def test_create_sends_the_request_values_and_the_template_values_to_the_daemon(database_path: str) -> None:
     add_organization(database_path, *TRUENAS)
     vm = with_templates()
@@ -1179,6 +1194,23 @@ def test_delete_without_a_work_directory_succeeds(database_path: str) -> None:
         with test_client.websocket_connect("/rpc") as socket:
             call(socket, "delete_vm", {"id": 1})
             assert response(socket)["result"] is None
+
+
+def test_delete_removes_files_that_root_owns_in_the_work_directory(database_path: str) -> None:
+    add_organization(database_path, *TRUENAS)
+    add_vms(database_path, 1, "192.168.0.254")
+    directory = make_workdir(database_path, "truenas", "192.168.0.254")
+    os.makedirs(f"{directory}/middleware/src")
+    Path(f"{directory}/middleware/src/main.py").write_text("")
+    for path in (f"{directory}/middleware", f"{directory}/middleware/src", f"{directory}/middleware/src/main.py"):
+        os.chown(path, 0, 0)
+        os.chmod(path, 0o755)
+    with client(database_path, {}, FakeVmHerdFs(), running("truenas-192.168.0.254")) as test_client:
+        with test_client.websocket_connect("/rpc") as socket:
+            call(socket, "delete_vm", {"id": 1})
+            assert response(socket)["result"] is None
+
+    assert not os.path.exists(directory)
 
 
 class ProvisionWatchingVm(FakeVmHerdVm):

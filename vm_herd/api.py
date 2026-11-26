@@ -162,6 +162,8 @@ async def create_vm(
             return Error(-32602, f"VM {name!r} exists in organization {organization_id}")
         try:
             os.makedirs(directory)
+            for path in (context.workdir, f"{context.workdir}/{organization.name}", directory):
+                os.chown(path, context.fs.squash["uid"], context.fs.squash["gid"])
         except OSError as error:
             return Error(-32000, str(error))
         await session.commit()

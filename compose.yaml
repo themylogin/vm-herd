@@ -1,9 +1,6 @@
 x-runtime: &runtime
   context: .
   target: runtime
-  args:
-    UID: ${UID:?}
-    GID: ${GID:?}
 
 services:
   migrate:

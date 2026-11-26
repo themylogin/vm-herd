@@ -15,17 +15,12 @@ WORKDIR /app
 COPY pyproject.toml uv.lock ./
 
 FROM base AS runtime
-ARG UID
-ARG GID
-RUN apt-get update && apt-get install -y --no-install-recommends openssh-client \
-    && groupadd -g $GID vm-herd && useradd -m -u $UID -g $GID vm-herd \
-    && mkdir /data && chown vm-herd:vm-herd /data
+RUN apt-get update && apt-get install -y --no-install-recommends openssh-client
 RUN uv sync --locked --no-dev
 COPY alembic.ini ./
 COPY migrations migrations
 COPY ansible ansible
 COPY vm_herd vm_herd
-USER vm-herd
 CMD ["python", "-m", "vm_herd"]
 
 FROM base AS dev

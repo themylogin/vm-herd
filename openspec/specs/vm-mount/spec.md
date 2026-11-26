@@ -248,6 +248,11 @@ After the unbind step, the delete of a VM in a `cattle` organization SHALL remov
 - **WHEN** the user deletes the VM `box` of `truenas` and every step succeeds
 - **THEN** `workdir/truenas/box` does not exist
 
+#### Scenario: Files of the VM's root removed
+- **GIVEN** `workdir/truenas/box/middleware` and its files belong to root with mode `0755`
+- **WHEN** the user deletes the VM `box` of `truenas` and every step succeeds
+- **THEN** `workdir/truenas/box` does not exist
+
 #### Scenario: Directory already gone
 - **GIVEN** `workdir/truenas/box` does not exist
 - **WHEN** the user deletes the VM `box` of `truenas`

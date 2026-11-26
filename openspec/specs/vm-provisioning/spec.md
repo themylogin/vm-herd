@@ -23,7 +23,7 @@ Defines how vm-herd configures a booted VM over SSH with Ansible: the host setti
 - **THEN** it reads the private key at `/ssh/id_rsa` and the public key at `/ssh/id_rsa.pub`, and cannot write them
 
 ### Requirement: Backend user
-`.env` SHALL require `UID` and `GID`. The backend, the migration and the seed processes SHALL run as this user and group in their containers. Files that the backend creates under `DATA_DIR` SHALL belong to this user.
+`.env` SHALL require `UID` and `GID`. The backend, the migration and the seed processes SHALL run as root in their containers. Each directory that the creation of a VM adds under `DATA_DIR` SHALL belong to `UID` and `GID`. The work directory of the new VM SHALL belong to them too. The database file SHALL have no fixed owner.
 
 #### Scenario: UID missing
 - **WHEN** `.env` has no `UID` and the user runs `docker compose up`
@@ -33,6 +33,15 @@ Defines how vm-herd configures a booted VM over SSH with Ansible: the host setti
 - **GIVEN** `.env` has `UID=1000` and `GID=1000`
 - **WHEN** the user creates the VM `suspicious-cartwright` in `truenas`
 - **THEN** `DATA_DIR/workdir/truenas/suspicious-cartwright` belongs to user 1000 and group 1000 on the workstation
+
+#### Scenario: First VM of the data directory
+- **GIVEN** `.env` has `UID=1000` and `GID=1000`, and `DATA_DIR/workdir` does not exist
+- **WHEN** the user creates the VM `suspicious-cartwright` in `truenas`
+- **THEN** `DATA_DIR/workdir` and `DATA_DIR/workdir/truenas` belong to user 1000 and group 1000 on the workstation
+
+#### Scenario: Processes run as root
+- **WHEN** the backend, the migration or the seed container runs
+- **THEN** its process has user id 0
 
 ### Requirement: Playbook in the image
 The repository SHALL hold an `ansible` directory with the playbook `playbook.yml`. The backend image SHALL hold a copy of this directory and the `ansible-playbook` program.
