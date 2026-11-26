@@ -1,0 +1,32 @@
+{
+  "items": [
+    {
+      "id": 132,
+      "folder_id": 2,
+      "conversation_id": 9,
+      "agent_type": "claude_code",
+      "position": 0,
+      "is_active": true,
+      "is_pinned": true
+    },
+    {
+      "id": 133,
+      "folder_id": 2,
+      "conversation_id": 10,
+      "agent_type": "claude_code",
+      "position": 1,
+      "is_active": false,
+      "is_pinned": true
+    },
+    {
+      "id": 134,
+      "folder_id": 2,
+      "conversation_id": null,
+      "agent_type": "claude_code",
+      "position": 2,
+      "is_active": false,
+      "is_pinned": false
+    }
+  ],
+  "version": 65
+}

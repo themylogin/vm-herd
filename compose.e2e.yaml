@@ -1,0 +1,53 @@
+name: vm-herd-e2e
+
+services:
+  backend:
+    environment:
+      CODEG_BEARER: e2e-secret
+    depends_on:
+      seed:
+        condition: service_completed_successfully
+
+  frontend:
+    ports: !reset []
+
+  seed:
+    profiles: !reset []
+    command: ["python", "-m", "vm_herd.seed", "172.30.0.11", "172.30.0.12"]
+
+  vm-a:
+    build:
+      context: .
+      target: e2e
+    command: ["python", "tests/e2e/fake_codeg.py"]
+    environment:
+      CODEG_BEARER: e2e-secret
+    networks:
+      default:
+        ipv4_address: 172.30.0.11
+
+  vm-b:
+    build:
+      context: .
+      target: e2e
+    command: ["python", "tests/e2e/fake_codeg.py"]
+    environment:
+      CODEG_BEARER: e2e-secret
+    networks:
+      default:
+        ipv4_address: 172.30.0.12
+
+  e2e:
+    build:
+      context: .
+      target: e2e
+    depends_on:
+      - frontend
+      - vm-a
+      - vm-b
+
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: 172.30.0.0/24

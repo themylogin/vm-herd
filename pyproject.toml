@@ -1,0 +1,48 @@
+[project]
+name = "vm-herd"
+version = "0.1.0"
+requires-python = ">=3.13"
+dependencies = [
+    "aiosqlite",
+    "alembic",
+    "httpx2",
+    "jsonrpcserver",
+    "sqlalchemy[asyncio]",
+    "starlette",
+    "uvicorn[standard]",
+]
+
+[dependency-groups]
+dev = [
+    "mypy",
+    "pytest",
+    "pytest-playwright",
+    "ruff",
+]
+
+[tool.ruff]
+line-length = 120
+
+[tool.ruff.lint]
+select = [
+    # pycodestyle
+    "E",
+    # Pyflakes
+    "F",
+    # flake8-async
+    "ASYNC",
+    # flake8-tidy-imports
+    "TID",
+    # isort
+    "I",
+]
+
+[tool.ruff.lint.isort]
+force-sort-within-sections = true
+
+[tool.mypy]
+strict = true
+files = ["vm_herd", "migrations", "tests"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]

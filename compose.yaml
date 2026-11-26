@@ -1,0 +1,48 @@
+services:
+  migrate:
+    build:
+      context: .
+      target: runtime
+    command: ["alembic", "upgrade", "head"]
+    volumes:
+      - data:/data
+
+  backend:
+    build:
+      context: .
+      target: runtime
+    environment:
+      CODEG_BEARER: ${CODEG_BEARER:?}
+    volumes:
+      - data:/data
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  frontend:
+    build: frontend
+    ports:
+      - "3081:80"
+    depends_on:
+      - backend
+
+  seed:
+    profiles: [dev]
+    build:
+      context: .
+      target: runtime
+    command: ["python", "-m", "vm_herd.seed", "192.168.0.254", "192.168.0.198"]
+    volumes:
+      - data:/data
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  check:
+    profiles: [check]
+    build:
+      context: .
+      target: test
+
+volumes:
+  data:
