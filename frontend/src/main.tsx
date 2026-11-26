@@ -408,7 +408,9 @@ function App() {
       </Dialog>
       <Dialog open={provisioning !== undefined} onOpenChange={(open) => !open && setProvisioning(undefined)}>
         <DialogContent aria-describedby={undefined} className="sm:max-w-3xl">
-          <DialogTitle>{provisionLabel(provisionState)}</DialogTitle>
+          <DialogTitle>
+            {provisioned?.title}: {provisionLabel(provisionState)}
+          </DialogTitle>
           <pre
             ref={screen}
             className="h-96 overflow-y-auto rounded-md bg-neutral-900 p-3 font-mono text-xs whitespace-pre-wrap text-neutral-100"
@@ -416,13 +418,6 @@ function App() {
             {output.text}
           </pre>
           <div className="flex justify-end gap-2">
-            <button
-              type="button"
-              onClick={() => setProvisioning(undefined)}
-              className="rounded-4xl bg-secondary px-4 py-2 text-sm font-medium text-secondary-foreground hover:bg-secondary/80"
-            >
-              Close
-            </button>
             {provisionState !== "running" && provisioning !== undefined && (
               <button
                 type="button"
@@ -432,6 +427,13 @@ function App() {
                 Provision again
               </button>
             )}
+            <button
+              type="button"
+              onClick={() => setProvisioning(undefined)}
+              className="rounded-4xl bg-secondary px-4 py-2 text-sm font-medium text-secondary-foreground hover:bg-secondary/80"
+            >
+              Close
+            </button>
           </div>
         </DialogContent>
       </Dialog>

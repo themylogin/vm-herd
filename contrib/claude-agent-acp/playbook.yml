@@ -1,0 +1,43 @@
+---
+- name: Install claude-agent-acp
+  hosts: all
+  vars:
+    acp_prefix: /opt/claude-agent-acp
+    acp_pkg: "@agentclientprotocol/claude-agent-acp"
+    acp_tar: /tmp/claude-agent-acp.tar
+
+  tasks:
+    - name: Create prefix directory
+      ansible.builtin.file:
+        path: "{{ acp_prefix }}"
+        state: directory
+        mode: "0755"
+
+    - name: Install package into separate prefix
+      community.general.npm:
+        name: "{{ acp_pkg }}"
+        global: true
+        state: latest
+      environment:
+        npm_config_prefix: "{{ acp_prefix }}"
+
+    - name: Link binary
+      ansible.builtin.file:
+        src: "{{ acp_prefix }}/bin/claude-agent-acp"
+        dest: /usr/local/bin/claude-agent-acp
+        state: link
+
+    - name: Archive prefix and link
+      ansible.builtin.command:
+        cmd: tar -cf {{ acp_tar }} -C / {{ acp_prefix[1:] }} usr/local/bin/claude-agent-acp
+
+    - name: Fetch archive
+      ansible.builtin.fetch:
+        src: "{{ acp_tar }}"
+        dest: ./claude-agent-acp.tar
+        flat: true
+
+    - name: Remove remote archive
+      ansible.builtin.file:
+        path: "{{ acp_tar }}"
+        state: absent

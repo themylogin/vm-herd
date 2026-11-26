@@ -25,6 +25,7 @@ services:
       - ${DATA_DIR:?}:/data
       - ${SSH_KEY:?}:/ssh/id_rsa:ro
       - ${SSH_PUB_KEY:?}:/ssh/id_rsa.pub:ro
+      - ./contrib:/app/contrib:ro
     depends_on:
       migrate:
         condition: service_completed_successfully

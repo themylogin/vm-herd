@@ -288,7 +288,7 @@ The context menu of a VM tab SHALL start with a text line about the IP. With `ip
 - **AND** the current tab shows the iframe of `http://172.30.0.13:3080/workspace`
 
 ### Requirement: Provision item in the context menu
-After the IP line, the context menu of a VM tab SHALL show one item that reflects `provision`. With `"running"` it SHALL show a spinner labelled "Provisioning" and the text "Provisioning". With `"failed"` it SHALL show a red cross and the text "Provision failed". With `"done"` it SHALL show a green checkmark and the text "Provisioned". With `null` the menu SHALL have no provision item. The item SHALL follow `vm_updated` without a page reload.
+After the IP line, the context menu of a VM tab SHALL show one item that reflects `provision`. With `"running"` it SHALL show a spinner labelled "Provisioning" and the text "Provisioning". With `"failed"` it SHALL show a red cross and the text "Provision failed". With `"done"` it SHALL show a green checkmark and the text "Provisioned". The cross and the checkmark SHALL keep their colour while the item is focused. With `null` the menu SHALL have no provision item. The item SHALL follow `vm_updated` without a page reload.
 
 #### Scenario: Run active
 - **GIVEN** the VM `ip-box` has `provision` `"running"`
@@ -316,12 +316,12 @@ After the IP line, the context menu of a VM tab SHALL show one item that reflect
 - **THEN** the item shows a green checkmark and `Provisioned`
 
 ### Requirement: Provision dialog
-A click on the provision item SHALL open a dialog titled with the item text. The dialog SHALL show the output of the last run as a terminal: a monospace, dark, scrolling block that keeps the latest output in view. On open the page SHALL call `provision_output` for the VM and SHALL then append the `text` of every `provision_output` notification for that VM. When `vm_updated` changes `provision` of the VM, the title SHALL follow.
+A click on the provision item SHALL open a dialog titled `<VM title>: <item text>`. The dialog SHALL show the output of the last run as a terminal: a monospace, dark, scrolling block that keeps the latest output in view. On open the page SHALL call `provision_output` for the VM and SHALL then append the `text` of every `provision_output` notification for that VM. When `vm_updated` changes `provision` of the VM, the title SHALL follow.
 
 #### Scenario: Output of a failed run
 - **GIVEN** the menu of `ip-box` shows `Provision failed` and the stored output contains `fatal:`
 - **WHEN** the user clicks the item
-- **THEN** a dialog titled `Provision failed` opens
+- **THEN** a dialog titled `ip-box: Provision failed` opens
 - **AND** its terminal contains `fatal:`
 
 #### Scenario: Output arrives while open
@@ -332,7 +332,7 @@ A click on the provision item SHALL open a dialog titled with the item text. The
 #### Scenario: Run ends while open
 - **GIVEN** the dialog of `ip-box` is open with the title `Provisioning`
 - **WHEN** the page receives `vm_updated` with `"provision": "done"` for `ip-box`
-- **THEN** the dialog title is `Provisioned`
+- **THEN** the dialog title is `ip-box: Provisioned`
 
 ### Requirement: Provision again button
 The dialog SHALL show a button labelled "Provision again" when `provision` of the VM is `"failed"` or `"done"`, and no such button while it is `"running"`. A click SHALL call `provision_vm` for the VM and SHALL empty the terminal. On an error the page SHALL show the error message in an alert.
@@ -355,7 +355,7 @@ The dialog SHALL show a button labelled "Provision again" when `provision` of th
 - **THEN** the page shows an alert with `VM 'ip-box' has no IP`
 
 ### Requirement: Close button
-The dialog SHALL show a button labelled "Close" in every provision state. A click SHALL close the dialog.
+The dialog SHALL show a button labelled "Close" in every provision state, as the last button. A click SHALL close the dialog.
 
 #### Scenario: Close during a run
 - **GIVEN** the dialog of `ip-box` is open with the title `Provisioning`

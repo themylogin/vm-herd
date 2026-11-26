@@ -1,0 +1,14 @@
+[Unit]
+Description=codeg server
+After=network.target
+RequiresMountsFor={{ workdir }} /root/.claude
+StartLimitIntervalSec=0
+
+[Service]
+Environment="CODEG_TOKEN={{ codeg_token | replace('\\', '\\\\') | replace('"', '\\"') | replace('%', '%%') }}" "CODEG_STATIC_DIR=/opt/codeg/web"
+ExecStart=/opt/codeg/codeg-server
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

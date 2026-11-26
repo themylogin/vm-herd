@@ -1,5 +1,7 @@
 - hosts: all
   gather_facts: false
+  vars:
+    codeg_token: "{{ lookup('ansible.builtin.env', 'CODEG_BEARER') }}"
   tasks:
     - name: Mount the work directory
       ansible.posix.mount:
@@ -16,3 +18,36 @@
         fstype: nfs
         opts: vers=3,local_lock=all,_netdev,nofail,x-systemd.automount
         state: mounted
+
+    - name: Unpack codeg
+      ansible.builtin.unarchive:
+        src: "{{ playbook_dir }}/../contrib/codeg/codeg.tar"
+        dest: /
+      notify: Restart codeg-server
+
+    - name: Unpack claude-agent-acp
+      ansible.builtin.unarchive:
+        src: "{{ playbook_dir }}/../contrib/claude-agent-acp/claude-agent-acp.tar"
+        dest: /
+      notify: Restart codeg-server
+
+    - name: Write the codeg server unit
+      ansible.builtin.template:
+        src: codeg-server.service.j2
+        dest: /etc/systemd/system/codeg-server.service
+        mode: "0644"
+      notify: Restart codeg-server
+
+    - name: Enable and start the codeg server
+      ansible.builtin.systemd_service:
+        name: codeg-server
+        enabled: true
+        state: started
+        daemon_reload: true
+
+  handlers:
+    - name: Restart codeg-server
+      ansible.builtin.systemd_service:
+        name: codeg-server
+        state: restarted
+        daemon_reload: true

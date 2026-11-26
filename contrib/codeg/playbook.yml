@@ -1,0 +1,48 @@
+---
+- name: Install codeg and pull /opt/codeg
+  hosts: all
+
+  vars:
+    install_url: https://raw.githubusercontent.com/spacering-net/codeg/main/install.sh
+    installer_args: ""
+    codeg_dir: /opt/codeg
+    local_tar: "{{ playbook_dir }}/{{ '' if ansible_play_hosts_all | length == 1 else inventory_hostname ~ '-' }}codeg.tar"
+
+  tasks:
+    - name: Run installer
+      ansible.builtin.shell: |
+        set -o pipefail
+        curl -fsSL {{ install_url | quote }} | bash -s -- {{ installer_args }}
+      args:
+        executable: /bin/bash
+      environment:
+        CODEG_INSTALL_DIR: "{{ codeg_dir }}"
+        CODEG_WEB_DIR: "{{ codeg_dir }}/web"
+      register: install_run
+      failed_when: install_run.rc != 0 and 'installed to' not in install_run.stdout
+      changed_when: "'nothing to do' not in install_run.stdout"
+ 
+    - name: Installer output
+      ansible.builtin.debug:
+        msg: "{{ install_run.stdout_lines + install_run.stderr_lines }}"
+ 
+    - name: Create temp file for archive
+      ansible.builtin.tempfile:
+        state: file
+        suffix: .tar
+      register: archive
+ 
+    - name: Pack {{ codeg_dir }}
+      ansible.builtin.command:
+        cmd: tar --create --file {{ archive.path }} -C / {{ codeg_dir | regex_replace('^/', '') }}
+ 
+    - name: Fetch codeg.tar
+      ansible.builtin.fetch:
+        src: "{{ archive.path }}"
+        dest: "{{ local_tar }}"
+        flat: true
+ 
+    - name: Remove temp archive
+      ansible.builtin.file:
+        path: "{{ archive.path }}"
+        state: absent

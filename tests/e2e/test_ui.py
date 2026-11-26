@@ -585,7 +585,7 @@ def test_first_ip_provisions_the_vm_and_the_dialog_shows_the_output(page: Page) 
     provision_item(page).click()
 
     dialog = page.get_by_role("dialog")
-    expect(dialog.get_by_role("heading")).to_have_text("Provisioned")
+    expect(dialog.get_by_role("heading")).to_have_text("prov-box: Provisioned")
     expect(terminal(page)).to_contain_text(
         "Provisioning 172.30.0.13: 172.30.0.1:/data/workdir/four/prov-box on /root/work, "
         "172.30.0.1:/dev/claude on /root/.claude, key /ssh/id_rsa.pub"
@@ -602,6 +602,9 @@ def test_failed_provision_runs_again_from_the_dialog_and_reaches_another_browser
     start_and_resolve(page, "fail-box", "172.30.0.99")
     expect(provision_item(page)).to_have_text("Provision failed", timeout=20000)
     expect(menu(page).get_by_label("Failed")).to_have_class(re.compile("text-red-600"))
+    red = menu(page).get_by_label("Failed").evaluate("icon => getComputedStyle(icon).color")
+    provision_item(page).hover()
+    expect(menu(page).get_by_label("Failed")).to_have_css("color", red)
     other = browser.new_context().new_page()
     other.goto("http://frontend/")
     organization_tabs(other).nth(3).click()
@@ -610,15 +613,15 @@ def test_failed_provision_runs_again_from_the_dialog_and_reaches_another_browser
 
     provision_item(page).click()
     dialog = page.get_by_role("dialog")
-    expect(dialog.get_by_role("heading")).to_have_text("Provision failed")
+    expect(dialog.get_by_role("heading")).to_have_text("fail-box: Provision failed")
     expect(terminal(page)).to_contain_text("boom")
     dialog.get_by_role("button", name="Provision again").click()
 
-    expect(dialog.get_by_role("heading")).to_have_text("Provisioning")
+    expect(dialog.get_by_role("heading")).to_have_text("fail-box: Provisioning")
     expect(dialog.get_by_role("button", name="Provision again")).to_have_count(0)
     expect(dialog.get_by_role("button", name="Close")).to_be_visible()
     expect(provision_item(other)).to_have_text("Provisioning")
-    expect(dialog.get_by_role("heading")).to_have_text("Provision failed", timeout=20000)
+    expect(dialog.get_by_role("heading")).to_have_text("fail-box: Provision failed", timeout=20000)
     expect(provision_item(other)).to_have_text("Provision failed")
     expect(dialog.get_by_role("button", name="Provision again")).to_be_visible()
     text = terminal(page).inner_text()
