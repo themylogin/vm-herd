@@ -11,9 +11,13 @@ services:
       - ./tests/e2e/config.yaml:/data/config.yaml:ro
     environment:
       CODEG_BEARER: e2e-secret
+      DATA_DIR: /data
+      VM_HERD_FS_URL: http://vm-herd-fs:8742
     depends_on:
       seed:
         condition: service_completed_successfully
+      vm-herd-fs:
+        condition: service_started
 
   frontend:
     ports: !reset []
@@ -58,12 +62,19 @@ services:
       default:
         ipv4_address: 172.30.0.13
 
+  vm-herd-fs:
+    build:
+      context: .
+      target: e2e
+    command: ["python", "tests/e2e/fake_vm_herd_fs.py"]
+
   e2e:
     build:
       context: .
       target: e2e
     depends_on:
       - frontend
+      - vm-herd-fs
       - vm-a
       - vm-b
       - vm-c

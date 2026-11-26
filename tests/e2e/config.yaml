@@ -14,3 +14,13 @@ organizations:
     type: cattle
     template: Three
     dst: /dev/three
+  four:
+    title: Four
+    type: cattle
+    template: Four
+    dst: /dev/four
+  five:
+    title: Five
+    type: pet
+    template: Five
+    dst: /dev/five/%s

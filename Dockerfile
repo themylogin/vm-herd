@@ -5,7 +5,8 @@ ENV UV_COMPILE_BYTECODE=1 \
     UV_PROJECT_ENVIRONMENT=/venv \
     PATH=/venv/bin:$PATH \
     DATABASE_PATH=/data/vm-herd.db \
-    CONFIG_PATH=/data/config.yaml
+    CONFIG_PATH=/data/config.yaml \
+    WORKDIR_PATH=/data/workdir
 WORKDIR /app
 COPY pyproject.toml uv.lock ./
 

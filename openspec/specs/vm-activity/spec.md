@@ -26,7 +26,7 @@ A VM SHALL be busy when at least one of its open codeg tabs has status `in_progr
 - **THEN** the VM is not busy
 
 ### Requirement: Polling
-The backend SHALL check every VM in the `vm` table about every 2 seconds. Only the backend SHALL call the codeg API.
+The backend SHALL check every VM with an `ip` in the `vm` table about every 2 seconds. It SHALL not call codeg for a VM whose `ip` is `null`, and that VM SHALL be not busy. Only the backend SHALL call the codeg API.
 
 #### Scenario: Tab starts work
 - **GIVEN** a VM is not busy
@@ -34,5 +34,11 @@ The backend SHALL check every VM in the `vm` table about every 2 seconds. Only t
 - **THEN** the backend reports the VM as busy within 5 seconds
 
 #### Scenario: VM added to the table
-- **WHEN** a row is added to the `vm` table while the backend runs
+- **WHEN** a row with an `ip` is added to the `vm` table while the backend runs
 - **THEN** the backend checks that VM in the next cycle
+
+#### Scenario: VM without IP
+- **GIVEN** the table has a VM with `ip` `null`
+- **WHEN** a polling cycle runs
+- **THEN** the backend sends no codeg request for that VM
+- **AND** the VM is not busy

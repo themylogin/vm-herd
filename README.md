@@ -2,16 +2,21 @@
 
 One page with a tab for each organization and, below it, a tab for each VM of the selected organization. The current VM tab shows the codeg workspace of the VM. A spinner on a tab means that an open codeg tab on that VM is in progress. A green checkmark means that no open codeg tab is in progress. An organization tab shows a spinner when one of its VMs does. Right-click a VM tab to rename it.
 
+The `+` button at the right end of the VM tabs adds a VM. It asks for a name. In a `cattle` organization the name is prefilled, in the style of Docker container names. The VM gets the work directory `DATA_DIR/workdir/<organization>/<name>`. A name that another VM of the organization has creates nothing.
+
+vm-herd shows work directories on the workstation through [vm-herd-fs](../vm-herd-fs). A VM of a `pet` organization is mounted right after its creation at the organization `dst` with `%s` replaced by the name. A VM of a `cattle` organization is mounted on request: right-click its tab and choose "Mount". The mounted VM of a cattle organization shows a storage icon after the spinner or checkmark. The backend reads the mounted VMs from the daemon on start.
+
 ## Run
 
-Put the codeg secret and the data directory in `.env`:
+Put the codeg secret, the data directory and the vm-herd-fs address in `.env`:
 
 ```
 CODEG_BEARER=secret
-DATA_DIR=./data
+DATA_DIR=/home/themylogin/Dev/.vm-herd
+VM_HERD_FS_URL=http://192.168.0.10:8742
 ```
 
-The data directory holds the database `vm-herd.db` and `config.yaml`. git ignores `./data`. Write `config.yaml` before the first start:
+`DATA_DIR` is an absolute path. It must be the same path on this machine and on the host of vm-herd-fs, because the backend sends `DATA_DIR/workdir/<organization>/<name>` to the daemon as the directory to mount. The backend does not start with a relative `DATA_DIR`. The data directory holds the database `vm-herd.db`, `config.yaml` and the directory `workdir`. git ignores `./data`. Write `config.yaml` before the first start:
 
 ```yaml
 organizations:
@@ -27,7 +32,9 @@ organizations:
     dst: /home/themylogin/Dev/%s
 ```
 
-Each organization needs `title`, `type` (`cattle` or `pet`), `template` and `dst`. `dst` is an absolute path, and the `dst` of a `pet` contains `%s`. The backend checks the file on start and does not start when it is invalid. On each start, it adds new organizations to the database and updates their titles and order. An organization that you remove from the file stays in the database.
+Each organization needs `title`, `type` (`cattle` or `pet`), `template` and `dst`. `dst` is an absolute path, and the `dst` of a `pet` contains `%s`. The backend checks the file on start and does not start when it is invalid. On each start, it adds new organizations to the database and updates their title, order, type and dst. An organization that you remove from the file stays in the database.
+
+The daemon mounts only directories that exist. A VM from the seed has no work directory. Create it by hand before you mount that VM, for example `DATA_DIR/workdir/truenas/192.168.0.254`. A pet `dst` must exist too until vm-herd-fs creates it.
 
 Start the stack. The page is on http://localhost:3081/.
 
@@ -49,7 +56,7 @@ Run ruff, mypy and the unit tests:
 docker compose --profile check run --rm --build check
 ```
 
-Run the browser tests against three fake codeg VMs in the organizations of `tests/e2e/config.yaml`. Then remove the e2e stack, because the next run seeds its database again.
+Run the browser tests against three fake codeg VMs and a fake vm-herd-fs daemon in the organizations of `tests/e2e/config.yaml`. Then remove the e2e stack, because the next run seeds its database again.
 
 ```
 docker compose -f compose.yaml -f compose.e2e.yaml run --rm --build e2e

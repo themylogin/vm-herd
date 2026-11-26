@@ -1,0 +1,94 @@
+# Spec Delta
+
+## ADDED Requirements
+
+### Requirement: Add VM button
+At the right end of the VM tabs, the page SHALL show a button labelled "Add VM". A click SHALL open a dialog with a text field labelled "Name" and a button "Create". In a `cattle` organization the field SHALL hold a generated name of the form `<adjective>-<surname>` that no VM of the organization has. In a `pet` organization the field SHALL be empty.
+
+#### Scenario: Cattle prefill
+- **GIVEN** the selected organization is `cattle`
+- **WHEN** the user clicks "Add VM"
+- **THEN** the dialog shows a field "Name" with a value that matches `^[a-z]+-[a-z]+$`
+- **AND** no VM tab of the organization has that name
+
+#### Scenario: Pet prefill
+- **GIVEN** the selected organization is `pet`
+- **WHEN** the user clicks "Add VM"
+- **THEN** the field "Name" is empty
+
+### Requirement: Create from the dialog
+"Create" or Enter SHALL call `create_vm` with the selected organization and the field value. On success the dialog SHALL close and the new VM tab SHALL be current. On an error the dialog SHALL stay open and SHALL show the error message. The new VM tab SHALL appear in every open browser without a reload.
+
+#### Scenario: Create
+- **GIVEN** the dialog is open in organization `One` with the name `suspicious-cartwright`
+- **WHEN** the user presses Enter
+- **THEN** the dialog closes
+- **AND** the VM tabs end with `suspicious-cartwright`, and that tab is current
+
+#### Scenario: Duplicate name
+- **GIVEN** `One` has the VM `suspicious-cartwright`
+- **WHEN** the user types `suspicious-cartwright` in the dialog and presses Enter
+- **THEN** the dialog stays open and shows a message that contains `suspicious-cartwright`
+- **AND** the VM tabs did not change
+
+#### Scenario: New VM in another browser
+- **GIVEN** the page is open in two browsers
+- **WHEN** the user creates a VM in one browser
+- **THEN** the other browser shows the new VM tab without a reload
+
+### Requirement: Mount by right-click
+A right-click on a VM tab of a `cattle` organization SHALL open a context menu with the items "Rename" and "Mount". "Mount" SHALL call `mount_vm` for that VM. On an error the page SHALL show the error message in an alert. A VM tab of a `pet` organization SHALL have no "Mount" item.
+
+#### Scenario: Mount
+- **GIVEN** `One` is `cattle`
+- **WHEN** the user right-clicks the tab `172.30.0.11` and chooses "Mount"
+- **THEN** the backend receives `mount_vm` for that VM
+
+#### Scenario: Pet menu
+- **GIVEN** `Two` is `pet`
+- **WHEN** the user right-clicks a VM tab of `Two`
+- **THEN** the menu has "Rename" and no "Mount"
+
+#### Scenario: Mount fails
+- **GIVEN** the daemon rejects the mount with the message `foreign mount at /dev/one`
+- **WHEN** the user chooses "Mount"
+- **THEN** the page shows an alert with `foreign mount at /dev/one`
+
+### Requirement: Mounted indicator
+After the busy indicator, a mounted VM tab SHALL show a storage icon labelled "Mounted". A VM that is not mounted SHALL show no storage icon. The icon SHALL follow `vm_updated` and the initial `list_vms` without a page reload.
+
+#### Scenario: Mount moves the icon
+- **GIVEN** the tab `172.30.0.11` shows the storage icon
+- **WHEN** the user mounts `172.30.0.12`
+- **THEN** the tab `172.30.0.12` shows the storage icon and the tab `172.30.0.11` does not
+
+#### Scenario: Initial state
+- **GIVEN** the daemon shows the directory of `172.30.0.11` at the `dst` of `One`
+- **WHEN** the user opens the page
+- **THEN** the tab `172.30.0.11` shows the storage icon
+
+## MODIFIED Requirements
+
+### Requirement: Current tab
+Each organization SHALL have exactly one current VM tab, if it has VMs. On the first visit to an organization, its first VM tab SHALL be current. A click on a VM tab SHALL make it current. A return to an organization SHALL show its last current VM tab. The current tab SHALL show `http://<ip>:3080/workspace` of its VM in an iframe. A VM without `ip` SHALL show no iframe.
+
+#### Scenario: Switch tab
+- **GIVEN** the first tab is current
+- **WHEN** the user clicks the second tab
+- **THEN** the second tab is current
+- **AND** the page shows the iframe of the second VM
+
+#### Scenario: Iframe keeps its state
+- **GIVEN** the user worked in the iframe of the first VM
+- **WHEN** the user switches to the second tab and back
+- **THEN** the iframe of the first VM was not reloaded
+
+#### Scenario: Return to an organization
+- **GIVEN** the second VM tab of `truenas` is current
+- **WHEN** the user selects `personal` and then `truenas` again
+- **THEN** the second VM tab of `truenas` is current, and its iframe was not reloaded
+
+#### Scenario: VM without IP
+- **WHEN** the user clicks the tab of a VM with `ip` `null`
+- **THEN** the tab is current
+- **AND** the page shows no visible iframe

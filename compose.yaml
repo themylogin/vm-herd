@@ -13,6 +13,8 @@ services:
       target: runtime
     environment:
       CODEG_BEARER: ${CODEG_BEARER:?}
+      DATA_DIR: ${DATA_DIR:?}
+      VM_HERD_FS_URL: ${VM_HERD_FS_URL:?}
     volumes:
       - ${DATA_DIR:?}:/data
     depends_on:

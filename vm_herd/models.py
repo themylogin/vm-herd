@@ -1,4 +1,4 @@
-from sqlalchemy import ForeignKey
+from sqlalchemy import ForeignKey, UniqueConstraint
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -13,12 +13,16 @@ class Organization(Base):
     name: Mapped[str] = mapped_column(unique=True)
     title: Mapped[str]
     order: Mapped[int]
+    type: Mapped[str]
+    dst: Mapped[str]
 
 
 class Vm(Base):
     __tablename__ = "vm"
+    __table_args__ = (UniqueConstraint("organization_id", "name", name="uq_vm_organization_id_name"),)
 
     id: Mapped[int] = mapped_column(primary_key=True)
     organization_id: Mapped[int] = mapped_column(ForeignKey("organization.id"))
-    ip: Mapped[str]
+    name: Mapped[str]
+    ip: Mapped[str | None]
     title: Mapped[str]

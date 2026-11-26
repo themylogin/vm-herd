@@ -8,6 +8,11 @@ import uvicorn
 from vm_herd.app import create_app
 from vm_herd.codeg import Codeg, ConversationStatus
 from vm_herd.organizations import load_config, sync_organizations
+from vm_herd.vm_herd_fs import VmHerdFs
+
+data_dir = os.environ["DATA_DIR"]
+if not data_dir.startswith("/"):
+    raise SystemExit(f"DATA_DIR must be an absolute path, got {data_dir!r}")
 
 config = load_config(os.environ["CONFIG_PATH"])
 with Session(create_engine(f"sqlite:///{os.environ['DATABASE_PATH']}")) as session:
@@ -21,4 +26,11 @@ async def fetch_statuses(ip: str) -> list[ConversationStatus]:
     return await Codeg(ip, token, http).open_tab_statuses()
 
 
-uvicorn.run(create_app(os.environ["DATABASE_PATH"], fetch_statuses), host="0.0.0.0", port=8000)
+app = create_app(
+    os.environ["DATABASE_PATH"],
+    data_dir,
+    os.environ["WORKDIR_PATH"],
+    VmHerdFs(os.environ["VM_HERD_FS_URL"], http),
+    fetch_statuses,
+)
+uvicorn.run(app, host="0.0.0.0", port=8000)

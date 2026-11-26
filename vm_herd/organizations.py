@@ -63,4 +63,6 @@ def sync_organizations(session: Session, config: Config) -> None:
             session.add(row)
         row.title = organization.title
         row.order = order
+        row.type = organization.type
+        row.dst = organization.dst
     session.commit()
