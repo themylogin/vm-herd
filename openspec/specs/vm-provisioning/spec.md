@@ -92,6 +92,26 @@ A run SHALL execute the image playbook against the `ip` of the VM as user `root`
 - **WHEN** a run starts against `192.168.0.42`
 - **THEN** the run connects without a host key error
 
+### Requirement: Wait for SSH
+Before its first task on the VM, the playbook SHALL wait until an SSH connection to the VM succeeds. It SHALL try again every 2 seconds for at most 300 seconds, then fail the run. A refused, reset or timed-out connection during the wait SHALL not fail the run. The wait SHALL report no change.
+
+#### Scenario: VM still booting
+- **GIVEN** the backend starts a run for `box` at `192.168.0.42` right after the IP resolution
+- **AND** `sshd` on the VM refuses connections for the first 40 seconds
+- **WHEN** the run executes
+- **THEN** the run connects once `sshd` accepts and ends with success
+- **AND** the output holds no `UNREACHABLE` line
+
+#### Scenario: SSH never answers
+- **GIVEN** the VM at `192.168.0.42` does not accept SSH connections
+- **WHEN** 300 seconds pass in the wait
+- **THEN** the run fails and its output says the wait timed out
+
+#### Scenario: VM already up
+- **GIVEN** the VM `box` accepts SSH connections
+- **WHEN** the user clicks "Provision again"
+- **THEN** the wait ends at the first attempt and reports no change
+
 ### Requirement: Playbook content
 The playbook SHALL put two NFS mounts into `/etc/fstab` and mount them: `<host_ip>:<workdir_src>` on `<workdir>` and `<host_ip>:<claude_dir>` on `/root/.claude`. Both SHALL use NFS version 3 with `local_lock=all`, SHALL not block the boot, and SHALL be systemd automounts, so the VM mounts them on first access and tries again on later access when the workstation does not answer.
 
