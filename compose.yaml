@@ -21,6 +21,8 @@ services:
       VM_HERD_VM_URL: ${VM_HERD_VM_URL:?}
       HOST_IP: ${HOST_IP:?}
       CLAUDE_DIR: ${CLAUDE_DIR:?}
+      UID: ${UID:?}
+      GID: ${GID:?}
     volumes:
       - ${DATA_DIR:?}:/data
       - ${SSH_KEY:?}:/ssh/id_rsa:ro

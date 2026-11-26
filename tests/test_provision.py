@@ -25,7 +25,9 @@ def context_for(database_path: str) -> Context:
 def seed(database_path: str, ip: str, state: str | None = None, output: str = "") -> None:
     add_organization(database_path, "truenas", "TrueNAS", 0, "cattle", "TrueNAS-*", "/home/themylogin/Dev/truenas")
     with Session(create_engine(f"sqlite:///{database_path}")) as session:
-        vm = Vm(organization_id=1, name="box", ip=ip, title="box", workdir="/root/work", provision_output=output)
+        vm = Vm(
+            organization_id=1, name="box", ip=ip, title="box", order=0, workdir="/root/work", provision_output=output
+        )
         vm.provision_state = state
         session.add(vm)
         session.commit()

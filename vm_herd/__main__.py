@@ -32,7 +32,7 @@ app = create_app(
     os.environ["DATABASE_PATH"],
     data_dir,
     os.environ["WORKDIR_PATH"],
-    VmHerdFs(os.environ["VM_HERD_FS_URL"], http),
+    VmHerdFs(os.environ["VM_HERD_FS_URL"], http, int(os.environ["UID"]), int(os.environ["GID"])),
     VmHerdVm(os.environ["VM_HERD_VM_URL"], http),
     fetch_statuses,
     AnsibleConfig(

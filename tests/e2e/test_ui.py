@@ -2,10 +2,10 @@ from collections.abc import Iterator
 import json
 import re
 import time
-from typing import Any
+from typing import Any, Literal
 
 import httpx2
-from playwright.sync_api import Browser, Dialog, Locator, Page, Response, WebSocket, expect
+from playwright.sync_api import Browser, Locator, Page, Response, WebSocket, WebSocketRoute, expect
 import pytest
 from websockets.sync.client import connect
 
@@ -14,8 +14,8 @@ def set_statuses(ip: str, statuses: list[str]) -> None:
     httpx2.post(f"http://{ip}:3080/control/statuses", json=statuses).raise_for_status()
 
 
-def set_daemon(mount_error: str | None) -> None:
-    state: dict[str, Any] = {"mounts": [], "mount_error": mount_error}
+def set_daemon(mount_error: str | None, mounts: list[dict[str, Any]] | None = None) -> None:
+    state: dict[str, Any] = {"mounts": mounts or [], "mount_error": mount_error}
     httpx2.post("http://vm-herd-fs:8742/control/state", json=state).raise_for_status()
 
 
@@ -33,16 +33,20 @@ def vm_daemon_requests() -> list[dict[str, Any]]:
     return requests
 
 
-def rpc(method: str, params: dict[str, Any]) -> None:
+def rpc(method: str, params: dict[str, Any]) -> dict[str, Any]:
     with connect("ws://frontend/rpc") as socket:
         socket.send(json.dumps({"jsonrpc": "2.0", "method": method, "params": params, "id": 1}))
-        while "id" not in json.loads(socket.recv()):
+        while "id" not in (message := json.loads(socket.recv())):
             pass
+    response: dict[str, Any] = message
+    return response
 
 
 def ensure_vm(organization_id: int, name: str) -> None:
     params = {"template": "Four", "cpus": 4, "memory": 6144, "disks": 6, "disk_size": 16}
-    rpc("create_vm", {"organization_id": organization_id, "name": name, **params})
+    created = rpc("create_vm", {"organization_id": organization_id, "name": name, **params})
+    if "result" in created:
+        rpc("stop_vm", {"id": created["result"]["id"]})
 
 
 STOPPED_ELEVEN = [
@@ -63,6 +67,9 @@ def reset() -> Iterator[None]:
     with connect("ws://frontend/rpc") as socket:
         for id, ip in [(1, "172.30.0.11"), (2, "172.30.0.12"), (3, "172.30.0.13")]:
             socket.send(json.dumps({"jsonrpc": "2.0", "method": "rename_vm", "params": {"id": id, "title": ip}}))
+    rpc("reorder_organizations", {"ids": [1, 2, 3, 4, 5]})
+    one = sorted(vm["id"] for vm in rpc("list_vms", {})["result"] if vm["organization_id"] == 1)
+    rpc("reorder_vms", {"organization_id": 1, "ids": one})
     yield
 
 
@@ -253,7 +260,7 @@ def test_create_adds_a_current_tab_without_iframe_and_sends_no_mount(page: Page)
     created = vm_tabs(page).filter(has_text="suspicious-cartwright")
     expect(created).to_have_attribute("aria-selected", "true")
     expect(page.locator("iframe:visible")).to_have_count(0)
-    assert daemon_requests() == []
+    assert [request for request in daemon_requests() if request["method"] == "mount"] == []
 
 
 def test_duplicate_name_keeps_the_dialog_open_with_a_message(page: Page) -> None:
@@ -293,7 +300,12 @@ def test_pet_creation_mounts_the_vm_directory_at_dst_with_the_name(page: Page) -
 
     expect(page.get_by_role("dialog")).to_have_count(0)
     assert [request["params"] for request in daemon_requests() if request["method"] == "mount"] == [
-        {"type": "pet", "src": "/data/workdir/five/workstation", "dst": "/dev/five/workstation"}
+        {
+            "type": "pet",
+            "src": "/data/workdir/five/workstation",
+            "dst": "/dev/five/workstation",
+            "squash": {"uid": 1000, "gid": 1000},
+        }
     ]
 
 
@@ -305,7 +317,12 @@ def test_mount_from_the_menu_moves_the_storage_icon(page: Page) -> None:
 
     expect(vm_tabs(page).first.get_by_label("Mounted")).to_be_visible()
     assert [request["params"] for request in daemon_requests()] == [
-        {"type": "cattle", "src": "/data/workdir/one/172.30.0.11", "dst": "/dev/one"}
+        {
+            "type": "cattle",
+            "src": "/data/workdir/one/172.30.0.11",
+            "dst": "/dev/one",
+            "squash": {"uid": 1000, "gid": 1000},
+        }
     ]
 
     vm_tabs(page).nth(1).click(button="right")
@@ -315,22 +332,46 @@ def test_mount_from_the_menu_moves_the_storage_icon(page: Page) -> None:
     expect(vm_tabs(page).first.get_by_label("Mounted")).to_have_count(0)
 
 
-def test_mount_error_shows_an_alert(page: Page) -> None:
+def test_mount_in_an_organization_with_overlay_sends_the_overlay(page: Page) -> None:
+    ensure_vm(4, "overlay-box")
+    open_page(page)
+    organization_tabs(page).nth(3).click()
+
+    choose_menu_item(vm_tabs(page).filter(has_text="overlay-box"), page, "Mount")
+
+    expect(vm_tabs(page).filter(has_text="overlay-box").get_by_label("Mounted")).to_be_visible()
+    assert [request["params"] for request in daemon_requests() if request["method"] == "mount"] == [
+        {
+            "type": "cattle",
+            "src": "/data/workdir/four/overlay-box",
+            "dst": "/dev/four",
+            "squash": {"uid": 1000, "gid": 1000},
+            "overlay": {"src": "/dev/overlay/four", "directories": [".idea"]},
+        }
+    ]
+
+
+def error_dialog(page: Page) -> Locator:
+    return page.get_by_role("dialog", name="Error")
+
+
+def close_error_dialog(page: Page, message: str) -> None:
+    expect(error_dialog(page)).to_contain_text(message)
+    error_dialog(page).get_by_role("button", name="Close").click()
+    expect(error_dialog(page)).to_have_count(0)
+
+
+def test_mount_error_shows_the_error_dialog(page: Page) -> None:
     set_daemon("foreign mount at /dev/one")
-    messages: list[str] = []
-
-    def record_alert(dialog: Dialog) -> None:
-        messages.append(dialog.message)
-        dialog.accept()
-
-    page.on("dialog", record_alert)
+    native: list[str] = []
+    page.on("dialog", lambda dialog: native.append(dialog.message))
     open_page(page)
 
     vm_tabs(page).first.click(button="right")
     page.get_by_role("menuitem", name="Mount").click()
 
-    expect(page.get_by_role("menuitem", name="Mount")).to_have_count(0)
-    assert messages == ["foreign mount at /dev/one"]
+    close_error_dialog(page, "foreign mount at /dev/one")
+    assert native == []
 
 
 def test_pet_vm_menu_has_no_mount_item(page: Page) -> None:
@@ -364,7 +405,7 @@ def test_dialog_fills_the_fields_from_the_first_template_and_refills_on_change(p
     expect(field(page, "Disk size (GB)")).to_have_value("16")
 
 
-def test_create_sends_the_fields_and_the_new_tab_is_stopped(page: Page) -> None:
+def test_create_sends_the_fields_and_starts_the_new_vm(page: Page) -> None:
     open_page(page)
     organization_tabs(page).nth(3).click()
 
@@ -378,7 +419,8 @@ def test_create_sends_the_fields_and_the_new_tab_is_stopped(page: Page) -> None:
 
     expect(page.get_by_role("dialog")).to_have_count(0)
     created = vm_tabs(page).filter(has_text="sized-box")
-    expect(created.get_by_label("Stopped")).to_be_visible()
+    expect(created.get_by_label("Idle")).to_be_visible()
+    assert [r["params"] for r in vm_daemon_requests() if r["method"] == "start_vm"] == [{"name": "four-sized-box"}]
     assert [request["params"] for request in vm_daemon_requests() if request["method"] == "create_vm"] == [
         {
             "name": "four-sized-box",
@@ -391,6 +433,20 @@ def test_create_sends_the_fields_and_the_new_tab_is_stopped(page: Page) -> None:
             "bridge_adapter": "enp3s0",
             "efi": True,
         }
+    ]
+
+
+def test_create_in_an_organization_with_a_shared_store_binds_it(page: Page) -> None:
+    open_page(page)
+    organization_tabs(page).nth(3).click()
+
+    open_add_dialog(page).fill("bound-box")
+    page.keyboard.press("Enter")
+
+    expect(page.get_by_role("dialog")).to_have_count(0)
+    expect(vm_tabs(page).filter(has_text="bound-box")).to_have_count(1)
+    assert [request["params"] for request in daemon_requests() if request["method"] == "bind"] == [
+        {"src": "/dev/shared/four", "dst": "/data/workdir/four/bound-box"}
     ]
 
 
@@ -407,6 +463,20 @@ def test_machine_creation_error_keeps_the_dialog_open_with_the_message(page: Pag
     expect(page.get_by_role("dialog")).to_be_visible()
     page.keyboard.press("Escape")
     expect(vm_tabs(page)).to_have_count(count)
+
+
+def test_start_error_after_creation_keeps_the_dialog_open_and_the_new_tab_stopped(page: Page) -> None:
+    set_vm_daemon(errors={"start_vm": "VBoxManage: error"})
+    open_page(page)
+    organization_tabs(page).nth(3).click()
+
+    open_add_dialog(page).fill("cold-box")
+    page.keyboard.press("Enter")
+
+    expect(page.get_by_role("alert")).to_have_text("VBoxManage: error")
+    expect(page.get_by_role("dialog")).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(vm_tabs(page).filter(has_text="cold-box").get_by_label("Stopped")).to_be_visible()
 
 
 def test_no_matching_template_shows_a_message_and_disables_create(page: Page) -> None:
@@ -460,24 +530,16 @@ def test_running_vm_menu_has_stop_and_no_start(page: Page) -> None:
     expect(page.get_by_role("menuitem", name="Start")).to_have_count(0)
 
 
-def test_start_error_shows_an_alert_and_keeps_the_icon(page: Page) -> None:
+def test_start_error_shows_the_error_dialog_and_keeps_the_icon(page: Page) -> None:
     set_vm_daemon(machines=STOPPED_ELEVEN, errors={"start_vm": "name: unknown machine 'one-172.30.0.11'"})
     rpc("refresh_vms", {})
-    messages: list[str] = []
-
-    def record_alert(dialog: Dialog) -> None:
-        messages.append(dialog.message)
-        dialog.accept()
-
-    page.on("dialog", record_alert)
     open_page(page)
     first = vm_tabs(page).first
     expect(first.get_by_label("Stopped")).to_be_visible()
 
     choose_menu_item(first, page, "Start")
 
-    expect(page.get_by_role("menuitem", name="Start")).to_have_count(0)
-    assert messages == ["name: unknown machine 'one-172.30.0.11'"]
+    close_error_dialog(page, "name: unknown machine 'one-172.30.0.11'")
     expect(first.get_by_label("Stopped")).to_be_visible()
 
 
@@ -493,15 +555,13 @@ def test_refresh_shows_a_machine_that_stopped_outside_vm_herd(page: Page) -> Non
     expect(vm_tabs(page).nth(1).get_by_label("Idle")).to_be_visible()
 
 
-def test_refresh_error_shows_an_alert(page: Page) -> None:
+def test_refresh_error_shows_the_error_dialog(page: Page) -> None:
     set_vm_daemon(errors={"list_vms": "Connection refused"})
     open_page(page)
 
-    with page.expect_event("dialog") as alert:
-        page.get_by_role("button", name="Refresh").click()
+    page.get_by_role("button", name="Refresh").click()
 
-    assert alert.value.message == "Connection refused"
-    alert.value.accept()
+    close_error_dialog(page, "Connection refused")
     expect(vm_tabs(page).first.get_by_label("Idle")).to_be_visible()
 
 
@@ -630,6 +690,25 @@ def test_failed_provision_runs_again_from_the_dialog_and_reaches_another_browser
     other.close()
 
 
+def vm_id(name: str) -> int:
+    ids: list[int] = [vm["id"] for vm in rpc("list_vms", {})["result"] if vm["name"] == name]
+    return ids[0]
+
+
+def test_provision_again_error_shows_the_error_dialog(page: Page) -> None:
+    start_and_resolve(page, "gone-box", "172.30.0.99")
+    expect(provision_item(page)).to_have_text("Provision failed", timeout=20000)
+    provision_item(page).click()
+    dialog = page.get_by_role("dialog")
+    expect(dialog.get_by_role("button", name="Provision again")).to_be_visible()
+    id = vm_id("gone-box")
+    rpc("delete_vm", {"id": id})
+
+    dialog.get_by_role("button", name="Provision again").click()
+
+    close_error_dialog(page, "Invalid params")
+
+
 def test_vm_that_was_never_provisioned_has_no_provision_item(page: Page) -> None:
     open_page(page)
 
@@ -637,3 +716,281 @@ def test_vm_that_was_never_provisioned_has_no_provision_item(page: Page) -> None
 
     expect(menu(page).get_by_text("172.30.0.11")).to_be_visible()
     expect(provision_item(page)).to_have_count(0)
+
+
+def mounted_at_four(name: str) -> dict[str, Any]:
+    return {
+        "type": "cattle",
+        "src": f"/data/workdir/four/{name}",
+        "overlay": None,
+        "dst": "/dev/four",
+        "squash": {"uid": 1000, "gid": 1000},
+    }
+
+
+def open_four(page: Page, *names: str) -> None:
+    for name in names:
+        ensure_vm(4, name)
+    open_page(page)
+    organization_tabs(page).nth(3).click()
+
+
+def confirm_delete(page: Page, name: str) -> None:
+    choose_menu_item(vm_tabs(page).filter(has_text=name), page, "Delete")
+    page.get_by_role("dialog", name=f"Delete {name}?").get_by_role("button", name="Delete").click()
+
+
+def test_delete_after_confirmation_removes_the_tab_the_machine_and_the_mount(page: Page) -> None:
+    set_daemon(None, mounts=[mounted_at_four("doomed")])
+    open_four(page, "doomed")
+
+    confirm_delete(page, "doomed")
+
+    expect(page.get_by_role("dialog")).to_have_count(0)
+    expect(vm_tabs(page).filter(has_text="doomed")).to_have_count(0)
+    assert [r["params"] for r in vm_daemon_requests() if r["method"] == "destroy_vm"] == [{"name": "four-doomed"}]
+    assert [r["params"] for r in daemon_requests() if r["method"] == "umount"] == [{"dst": "/dev/four"}]
+    assert [r["method"] for r in daemon_requests() if r["method"] in ("bind", "unbind")] == ["bind", "unbind"]
+    assert [r["params"] for r in daemon_requests() if r["method"] == "unbind"] == [{"dst": "/data/workdir/four/doomed"}]
+
+
+def test_cancel_keeps_the_vm(page: Page) -> None:
+    open_four(page, "spared")
+
+    choose_menu_item(vm_tabs(page).filter(has_text="spared"), page, "Delete")
+    page.get_by_role("dialog", name="Delete spared?").get_by_role("button", name="Cancel").click()
+
+    expect(page.get_by_role("dialog")).to_have_count(0)
+    expect(vm_tabs(page).filter(has_text="spared")).to_have_count(1)
+    assert [r for r in vm_daemon_requests() if r["method"] == "destroy_vm"] == []
+
+
+def test_failed_delete_shows_the_error_and_a_second_delete_finishes(page: Page) -> None:
+    open_four(page, "stubborn")
+    set_vm_daemon(errors={"destroy_vm": "VBoxManage: error"})
+
+    confirm_delete(page, "stubborn")
+
+    close_error_dialog(page, "VBoxManage: error")
+    expect(vm_tabs(page).filter(has_text="stubborn")).to_have_count(1)
+
+    set_vm_daemon()
+    confirm_delete(page, "stubborn")
+
+    expect(vm_tabs(page).filter(has_text="stubborn")).to_have_count(0)
+
+
+def test_pending_delete_shows_a_red_spinner(page: Page) -> None:
+    open_four(page, "slow-doom")
+    set_vm_daemon(delays={"destroy_vm": 2})
+    tab = vm_tabs(page).filter(has_text="slow-doom")
+
+    confirm_delete(page, "slow-doom")
+
+    expect(tab.get_by_label("Pending")).to_be_visible()
+    expect(tab).to_have_count(0, timeout=5000)
+
+
+def test_deleting_the_current_tab_makes_the_first_tab_current(page: Page) -> None:
+    open_four(page, "keeper", "current-doom")
+    vm_tabs(page).filter(has_text="current-doom").click()
+
+    confirm_delete(page, "current-doom")
+
+    expect(vm_tabs(page).filter(has_text="current-doom")).to_have_count(0)
+    expect(vm_tabs(page).first).to_have_attribute("aria-selected", "true")
+
+
+def test_delete_reaches_another_browser(page: Page, browser: Browser) -> None:
+    open_four(page, "far-doom")
+    other = browser.new_context().new_page()
+    other.goto("http://frontend/")
+    organization_tabs(other).nth(3).click()
+    expect(vm_tabs(other).filter(has_text="far-doom")).to_have_count(1)
+
+    confirm_delete(page, "far-doom")
+
+    expect(vm_tabs(other).filter(has_text="far-doom")).to_have_count(0)
+    other.close()
+
+
+def record_frames(page: Page, event: Literal["framesent", "framereceived"]) -> list[str]:
+    frames: list[str] = []
+    page.on("websocket", lambda socket: socket.on(event, lambda frame: frames.append(str(frame))))
+    return frames
+
+
+def wait_for_frame(page: Page, frames: list[str], text: str) -> None:
+    for _ in range(50):
+        if [frame for frame in frames if text in frame]:
+            return
+        page.wait_for_timeout(100)
+    raise AssertionError(f"no frame contains {text}")
+
+
+def drag(page: Page, tab: Locator, onto: Locator, release: bool = True) -> None:
+    source = tab.bounding_box()
+    target = onto.bounding_box()
+    assert source is not None and target is not None
+    y = source["y"] + source["height"] / 2
+    start = source["x"] + source["width"] / 2
+    target_center = target["x"] + target["width"] / 2
+    if target["x"] > source["x"]:
+        end = start + target_center + 4 - (source["x"] + source["width"])
+    else:
+        end = start + target_center - 4 - source["x"]
+    page.mouse.move(start, y)
+    page.mouse.down()
+    page.mouse.move(end, y, steps=20)
+    if release:
+        page.mouse.up()
+
+
+def colors(tab: Locator) -> list[str]:
+    values: list[str] = tab.evaluate("tab => [getComputedStyle(tab).backgroundColor, getComputedStyle(tab).color]")
+    return values
+
+
+def test_drag_moves_an_organization_tab_to_the_front_and_the_order_persists(page: Page) -> None:
+    received = record_frames(page, "framereceived")
+    open_page(page)
+
+    drag(page, organization_tabs(page).nth(2), organization_tabs(page).first)
+
+    expect(organization_tabs(page)).to_have_text(["Three", "One", "Two", "Four", "Five"])
+    wait_for_frame(page, received, "organizations_reordered")
+    page.reload()
+    expect(organization_tabs(page)).to_have_text(["Three", "One", "Two", "Four", "Five"])
+
+
+def test_held_drag_shows_the_new_order_before_the_release(page: Page) -> None:
+    sent = record_frames(page, "framesent")
+    received = record_frames(page, "framereceived")
+    open_page(page)
+
+    drag(page, organization_tabs(page).first, organization_tabs(page).nth(1), release=False)
+
+    expect(organization_tabs(page)).to_have_text(["Two", "One", "Three", "Four", "Five"])
+    assert [frame for frame in sent if "reorder" in frame] == []
+    page.mouse.up()
+    wait_for_frame(page, received, "organizations_reordered")
+    page.reload()
+    expect(organization_tabs(page)).to_have_text(["Two", "One", "Three", "Four", "Five"])
+
+
+def test_drag_swaps_two_vm_tabs_and_the_order_persists(page: Page) -> None:
+    received = record_frames(page, "framereceived")
+    open_page(page)
+
+    drag(page, vm_tabs(page).nth(1), vm_tabs(page).first)
+
+    expect(vm_tabs(page)).to_have_text(["172.30.0.12", "172.30.0.11"])
+    wait_for_frame(page, received, "vms_reordered")
+    page.reload()
+    expect(vm_tabs(page)).to_have_text(["172.30.0.12", "172.30.0.11"])
+
+
+def test_drag_of_the_current_tab_keeps_it_current_and_reloads_no_iframe(page: Page) -> None:
+    open_page(page)
+    page.frame_locator("iframe:visible").locator("#scratch").fill("first")
+    vm_tabs(page).nth(1).click()
+    page.frame_locator("iframe:visible").locator("#scratch").fill("second")
+    vm_tabs(page).first.click()
+
+    drag(page, vm_tabs(page).first, vm_tabs(page).nth(1))
+
+    expect(vm_tabs(page)).to_have_text(["172.30.0.12", "172.30.0.11"])
+    expect(vm_tabs(page).nth(1)).to_have_attribute("aria-selected", "true")
+    expect(page.frame_locator("iframe:visible").locator("#scratch")).to_have_value("first")
+    vm_tabs(page).first.click()
+    expect(page.frame_locator("iframe:visible").locator("#scratch")).to_have_value("second")
+
+
+def test_drag_selects_neither_a_vm_tab_nor_an_organization_tab(page: Page) -> None:
+    open_page(page)
+
+    drag(page, vm_tabs(page).nth(1), vm_tabs(page).first)
+    expect(vm_tabs(page)).to_have_text(["172.30.0.12", "172.30.0.11"])
+    drag(page, organization_tabs(page).nth(2), organization_tabs(page).first)
+    expect(organization_tabs(page)).to_have_text(["Three", "One", "Two", "Four", "Five"])
+
+    expect(vm_tabs(page).filter(has_text="172.30.0.11")).to_have_attribute("aria-selected", "true")
+    expect(page.locator("iframe:visible")).to_have_attribute("src", "http://172.30.0.11:3080/workspace")
+    expect(organization_tabs(page).filter(has_text="One")).to_have_attribute("aria-selected", "true")
+
+
+def test_hover_changes_the_colors_of_inactive_tabs_only(page: Page) -> None:
+    open_page(page)
+    tabs = [vm_tabs(page).first, organization_tabs(page).first]
+    before = [colors(tab) for tab in tabs]
+    inactive_before = colors(vm_tabs(page).nth(1))
+
+    for tab in tabs:
+        tab.hover()
+        page.wait_for_timeout(300)
+        assert colors(tab) == before[tabs.index(tab)]
+    vm_tabs(page).nth(1).hover()
+    page.wait_for_timeout(300)
+
+    assert colors(vm_tabs(page).nth(1)) != inactive_before
+
+
+def test_drag_back_to_the_start_sends_no_reorder(page: Page) -> None:
+    sent = record_frames(page, "framesent")
+    open_page(page)
+    box = organization_tabs(page).first.bounding_box()
+    assert box is not None
+    x = box["x"] + box["width"] / 2
+    y = box["y"] + box["height"] / 2
+
+    page.mouse.move(x, y)
+    page.mouse.down()
+    page.mouse.move(x + 8, y, steps=4)
+    page.mouse.move(x, y, steps=4)
+    page.mouse.up()
+    organization_tabs(page).nth(1).click()
+
+    expect(organization_tabs(page).nth(1)).to_have_attribute("aria-selected", "true")
+    expect(organization_tabs(page)).to_have_text(["One", "Two", "Three", "Four", "Five"])
+    assert [frame for frame in sent if "reorder" in frame] == []
+
+
+def test_rejected_reorder_shows_the_error_dialog_and_puts_the_tabs_back(page: Page) -> None:
+    ensure_vm(4, "drag-a")
+    ensure_vm(4, "drag-b")
+
+    def hide_created_vms(route: WebSocketRoute) -> None:
+        server = route.connect_to_server()
+
+        def forward(message: str | bytes) -> None:
+            if "vm_created" not in str(message):
+                route.send(message)
+
+        server.on_message(forward)
+
+    page.route_web_socket("**/rpc", hide_created_vms)
+    open_page(page)
+    organization_tabs(page).nth(3).click()
+    expect(vm_tabs(page).filter(has_text="drag-b")).to_have_count(1)
+    before = vm_tabs(page).all_inner_texts()
+    ensure_vm(4, "drag-c")
+
+    drag(page, vm_tabs(page).nth(1), vm_tabs(page).first)
+
+    close_error_dialog(page, "Invalid params")
+    expect(vm_tabs(page)).to_have_text(before)
+
+
+def test_reorders_reach_another_browser(page: Page, browser: Browser) -> None:
+    other = browser.new_context().new_page()
+    other.goto("http://frontend/")
+    expect(vm_tabs(other)).to_have_text(["172.30.0.11", "172.30.0.12"])
+    open_page(page)
+
+    drag(page, organization_tabs(page).nth(2), organization_tabs(page).first)
+    expect(organization_tabs(page)).to_have_text(["Three", "One", "Two", "Four", "Five"])
+    drag(page, vm_tabs(page).nth(1), vm_tabs(page).first)
+
+    expect(organization_tabs(other)).to_have_text(["Three", "One", "Two", "Four", "Five"])
+    expect(vm_tabs(other)).to_have_text(["172.30.0.12", "172.30.0.11"])
+    other.close()

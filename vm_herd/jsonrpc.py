@@ -4,7 +4,9 @@ import httpx2
 
 
 class JsonRpcError(Exception):
-    pass
+    def __init__(self, message: str, code: int = -32000) -> None:
+        super().__init__(message)
+        self.code = code
 
 
 class JsonRpcClient:
@@ -23,5 +25,5 @@ class JsonRpcClient:
         response.raise_for_status()
         body = response.json()
         if "error" in body:
-            raise JsonRpcError(body["error"]["message"])
+            raise JsonRpcError(body["error"]["message"], body["error"]["code"])
         return body["result"]

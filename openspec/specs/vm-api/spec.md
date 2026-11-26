@@ -14,13 +14,18 @@ The backend SHALL serve JSON-RPC 2.0 over a WebSocket at path `/rpc`. Each text 
 - **THEN** the backend answers with error code `-32601`
 
 ### Requirement: List VMs
-The method `list_vms` SHALL return every row of the `vm` table, ordered by `id`. Each item SHALL have `id`, `organization_id`, `name`, `ip`, `title`, `busy`, `mounted`, `running`, `ip_pending` and `provision`. `ip` SHALL be `null` for a VM without an IP. `ip_pending` SHALL be `true` while the backend resolves the IP of the VM. `provision` SHALL be the provision state of the VM: `null`, `"running"`, `"failed"` or `"done"`.
+The method `list_vms` SHALL return every row of the `vm` table, ordered by `order` and then by `id`. Each item SHALL have `id`, `organization_id`, `name`, `ip`, `title`, `busy`, `mounted`, `running`, `ip_pending` and `provision`. `ip` SHALL be `null` for a VM without an IP. `ip_pending` SHALL be `true` while the backend resolves the IP of the VM. `provision` SHALL be the provision state of the VM: `null`, `"running"`, `"failed"` or `"done"`.
 
 #### Scenario: Two VMs
 - **GIVEN** the table has VM 1 (`192.168.0.254`, organization 1) and VM 2 (`192.168.0.198`, organization 2), both with `name` equal to `ip`
 - **AND** VM 1 is running, busy and mounted, and VM 2 is not running
 - **WHEN** a client calls `list_vms`
 - **THEN** the result is `[{"id": 1, "organization_id": 1, "name": "192.168.0.254", "ip": "192.168.0.254", "title": "192.168.0.254", "busy": true, "mounted": true, "running": true, "ip_pending": false, "provision": null}, {"id": 2, "organization_id": 2, "name": "192.168.0.198", "ip": "192.168.0.198", "title": "192.168.0.198", "busy": false, "mounted": false, "running": false, "ip_pending": false, "provision": null}]`
+
+#### Scenario: Reordered VMs
+- **GIVEN** organization 1 has VM 1 and VM 2
+- **WHEN** a client calls `reorder_vms` with `{"organization_id": 1, "ids": [2, 1]}` and then `list_vms`
+- **THEN** VM 2 comes before VM 1 in the result
 
 #### Scenario: VM without IP
 - **GIVEN** VM 3 was created through `create_vm`
@@ -96,13 +101,14 @@ The method `list_organizations` SHALL return every row of the `organization` tab
 - **THEN** the result is `[{"id": 1, "name": "truenas", "title": "TrueNAS", "type": "cattle", "template": "TrueNAS-*"}, {"id": 2, "name": "personal", "title": "Personal", "type": "pet", "template": "Ubuntu-CLI"}]`
 
 ### Requirement: Create VM
-The method `create_vm` with params `organization_id`, `name`, `template`, `cpus`, `memory`, `disks` and `disk_size` SHALL add a VM with `title` equal to `name` and `ip` `null`, create its work directory, create its machine at the daemon, and send `vm_created`. For a `pet` organization it SHALL then mount the VM. On success it SHALL return the VM in the `list_vms` item shape with `running` `false`. When the machine creation fails, it SHALL answer with error code `-32000` and the daemon's message, and the VM SHALL not exist. When the mount fails, it SHALL answer with error code `-32000` and the daemon's message, and the VM SHALL stay.
+The method `create_vm` with params `organization_id`, `name`, `template`, `cpus`, `memory`, `disks` and `disk_size` SHALL add a VM with `title` equal to `name` and `ip` `null`, create its work directory, bind the shared store when the organization has `overlay.shared`, create its machine at the daemon, and send `vm_created`. For a `pet` organization it SHALL then mount the VM. It SHALL then start the machine. On success it SHALL return the VM in the `list_vms` item shape with `running` `true` and `ip_pending` `true`. When the bind or the machine creation fails, it SHALL answer with error code `-32000` and the daemon's message, and the VM SHALL not exist. When the mount fails, it SHALL answer with error code `-32000` and the daemon's message, the VM SHALL stay, and the machine SHALL not be started. When the start fails, it SHALL answer with error code `-32000` and the daemon's message, and the VM SHALL stay with `running` `false`.
 
 #### Scenario: Create a cattle VM
 - **GIVEN** organization 1 is `truenas` with `type` `cattle`, `template` `TrueNAS-*` and no VMs
-- **AND** the daemon lists `TrueNAS-25.10` and answers `create_vm` with its item
+- **AND** the daemon lists `TrueNAS-25.10`, answers `create_vm` with its item and `start_vm` with `null`
 - **WHEN** a client calls `create_vm` with `{"organization_id": 1, "name": "suspicious-cartwright", "template": "TrueNAS-25.10", "cpus": 4, "memory": 6144, "disks": 6, "disk_size": 16}`
-- **THEN** the result is `{"id": 1, "organization_id": 1, "name": "suspicious-cartwright", "ip": null, "title": "suspicious-cartwright", "busy": false, "mounted": false, "running": false}`
+- **THEN** the result is `{"id": 1, "organization_id": 1, "name": "suspicious-cartwright", "ip": null, "title": "suspicious-cartwright", "busy": false, "mounted": false, "running": true, "ip_pending": true, "provision": null}`
+- **AND** the daemon received `create_vm` and then `start_vm` with `{"name": "truenas-suspicious-cartwright"}`
 - **AND** a later `list_vms` contains that item
 
 #### Scenario: Machine creation fails
@@ -111,6 +117,19 @@ The method `create_vm` with params `organization_id`, `name`, `template`, `cpus`
 - **THEN** the backend answers with error code `-32000` and message `VBoxManage: error: Could not create the medium`
 - **AND** no client receives `vm_created`
 - **AND** a later `list_vms` has no `suspicious-cartwright`
+
+#### Scenario: Bind fails
+- **GIVEN** organization 1 has `overlay` with `shared` and the vm-herd-fs daemon answers `bind` with error `-32000` and message `.claude: is a symlink`
+- **WHEN** a client calls `create_vm` for `suspicious-cartwright` in organization 1
+- **THEN** the backend answers with error code `-32000` and message `.claude: is a symlink`
+- **AND** no client receives `vm_created`
+- **AND** a later `list_vms` has no `suspicious-cartwright`
+
+#### Scenario: Start fails
+- **GIVEN** the daemon creates the machine and answers `start_vm` with error `-32000` and message `VBoxManage: error`
+- **WHEN** a client calls `create_vm` for `suspicious-cartwright` in organization 1
+- **THEN** the backend answers with error code `-32000` and message `VBoxManage: error`
+- **AND** a later `list_vms` contains `suspicious-cartwright` with `"running": false` and `"ip_pending": false`
 
 #### Scenario: Unknown template
 - **GIVEN** organization 1 has `template` `TrueNAS-*` and the daemon lists `TrueNAS-25.10` and `Ubuntu-CLI`
@@ -122,7 +141,8 @@ The method `create_vm` with params `organization_id`, `name`, `template`, `cpus`
 - **GIVEN** organization 2 is `personal` with `type` `pet`, the machine creation succeeds, and the vm-herd-fs daemon answers `mount` with an error with message `dst: not a directory`
 - **WHEN** a client calls `create_vm` for `workstation` in organization 2
 - **THEN** the backend answers with error code `-32000` and message `dst: not a directory`
-- **AND** a later `list_vms` contains `workstation` with `"mounted": false`
+- **AND** the vm-herd-vm daemon receives no `start_vm`
+- **AND** a later `list_vms` contains `workstation` with `"mounted": false` and `"running": false`
 
 #### Scenario: Unknown organization
 - **WHEN** a client calls `create_vm` with an `organization_id` that is not in the table
@@ -165,12 +185,17 @@ The method `mount_vm` with param `id` SHALL mount that VM at the `dst` of its `c
 - **THEN** the backend answers with error code `-32602`
 
 ### Requirement: VM created notification
-The backend SHALL send the notification `vm_created` to every connected client when a VM and its machine exist. Its params SHALL be the VM in the `list_vms` item shape.
+The backend SHALL send the notification `vm_created` to every connected client when a VM and its machine exist. Its params SHALL be the VM in the `list_vms` item shape with `running` `false`. The start that follows SHALL send `vm_updated` with `running` `true` and `ip_pending` `true`.
 
 #### Scenario: Creation reaches other clients
 - **GIVEN** two clients are connected
 - **WHEN** one client creates the VM `suspicious-cartwright` in organization 1 and the daemon creates the machine
-- **THEN** both clients receive `{"jsonrpc": "2.0", "method": "vm_created", "params": {"id": 1, "organization_id": 1, "name": "suspicious-cartwright", "ip": null, "title": "suspicious-cartwright", "busy": false, "mounted": false, "running": false}}`
+- **THEN** both clients receive `{"jsonrpc": "2.0", "method": "vm_created", "params": {"id": 1, "organization_id": 1, "name": "suspicious-cartwright", "ip": null, "title": "suspicious-cartwright", "busy": false, "mounted": false, "running": false, "ip_pending": false, "provision": null}}`
+
+#### Scenario: Start follows the creation
+- **GIVEN** two clients are connected and the daemon answers `start_vm` with `null`
+- **WHEN** one client creates the VM `suspicious-cartwright` in organization 1
+- **THEN** both clients receive `vm_created` and then `vm_updated` with `"running": true` and `"ip_pending": true` for that VM
 
 #### Scenario: Failed machine sends nothing
 - **GIVEN** two clients are connected
@@ -291,3 +316,106 @@ The backend SHALL send the notification `provision_output` to every connected cl
 - **GIVEN** two clients are connected and a run for VM 1 is active
 - **WHEN** the playbook prints `TASK [Mount the work directory]`
 - **THEN** both clients receive `{"jsonrpc": "2.0", "method": "provision_output", "params": {"id": 1, "text": "<the new output>"}}` where the text contains `TASK [Mount the work directory]`
+
+### Requirement: Delete VM
+The method `delete_vm` with param `id` SHALL destroy the machine of that VM, unmount its work directory when the daemon shows it, unbind and then remove the work directory of a `cattle` VM, delete the row, and return `null`. When a step fails, it SHALL answer with error code `-32000` and the message of the failure, and the row SHALL stay. A later `delete_vm` for the same `id` SHALL run every step again; a step whose work is already done SHALL succeed. For an `id` that is not in the table it SHALL return `null`.
+
+#### Scenario: Delete
+- **GIVEN** VM 1 is `box` in the `cattle` organization `truenas`, and the daemons answer `destroy_vm` and `umount` with `null`
+- **WHEN** a client calls `delete_vm` with `{"id": 1}`
+- **THEN** the call returns `null`
+- **AND** a later `list_vms` has no item with `id` 1
+
+#### Scenario: Step fails and the next call succeeds
+- **GIVEN** VM 1 is mounted and the vm-herd-fs daemon answers `umount` with error `-32000` and message `unmount /home/themylogin/Dev/truenas: EBUSY`
+- **WHEN** a client calls `delete_vm` with `{"id": 1}`
+- **THEN** the backend answers with error code `-32000` and message `unmount /home/themylogin/Dev/truenas: EBUSY`
+- **AND** a later `list_vms` still has VM 1
+- **WHEN** the vm-herd-fs daemon answers `umount` with `null`, the vm-herd-vm daemon answers `destroy_vm` with error `-32602`, and the client calls `delete_vm` with `{"id": 1}` again
+- **THEN** the call returns `null`
+- **AND** a later `list_vms` has no VM 1
+
+#### Scenario: Bound cattle VM
+- **GIVEN** VM 1 is `box` in the `cattle` organization `truenas`, and vm-herd-fs lists a bind with `dst` the work directory of `box`
+- **WHEN** a client calls `delete_vm` with `{"id": 1}`
+- **THEN** the backend sends `unbind` for that work directory before it removes the directory
+- **AND** the call returns `null`
+
+#### Scenario: Unknown VM
+- **WHEN** a client calls `delete_vm` with `{"id": 99}`
+- **THEN** the call returns `null`
+
+### Requirement: VM deleted notification
+The backend SHALL send the notification `vm_deleted` to every connected client when the row of a VM is gone. Its params SHALL be `{"id": <VM id>}`.
+
+#### Scenario: Delete reaches other clients
+- **GIVEN** two clients are connected
+- **WHEN** one client deletes VM 1 and every step succeeds
+- **THEN** both clients receive `{"jsonrpc": "2.0", "method": "vm_deleted", "params": {"id": 1}}`
+
+#### Scenario: Failed delete sends nothing
+- **GIVEN** two clients are connected and the vm-herd-vm daemon answers `destroy_vm` with error `-32000`
+- **WHEN** one client deletes VM 1
+- **THEN** no client receives `vm_deleted`
+
+### Requirement: Reorder organizations
+The method `reorder_organizations` with param `ids` SHALL store the position of each id in `ids` as the `order` of that organization, from 0, and SHALL return `null`. `ids` SHALL hold every organization id of the table exactly once. Otherwise the backend SHALL answer with error code `-32602` and SHALL change no row.
+
+#### Scenario: Move the second organization to the front
+- **GIVEN** the table has `truenas` (id 1, order 0) and `personal` (id 2, order 1)
+- **WHEN** a client calls `reorder_organizations` with `{"ids": [2, 1]}`
+- **THEN** the call returns `null`
+- **AND** a later `list_organizations` returns `personal` and then `truenas`
+
+#### Scenario: Missing id
+- **GIVEN** the table has organizations 1 and 2
+- **WHEN** a client calls `reorder_organizations` with `{"ids": [2]}`
+- **THEN** the backend answers with error code `-32602`
+- **AND** a later `list_organizations` returns organization 1 and then organization 2
+
+#### Scenario: Unknown or repeated id
+- **GIVEN** the table has organizations 1 and 2
+- **WHEN** a client calls `reorder_organizations` with `{"ids": [1, 2, 9]}` or `{"ids": [1, 1]}`
+- **THEN** the backend answers with error code `-32602`
+
+### Requirement: Reorder VMs
+The method `reorder_vms` with params `organization_id` and `ids` SHALL store the position of each id in `ids` as the `order` of that VM, from 0, and SHALL return `null`. `ids` SHALL hold every VM id of that organization exactly once. Otherwise, or for an unknown `organization_id`, the backend SHALL answer with error code `-32602` and SHALL change no row.
+
+#### Scenario: Move the last VM to the front
+- **GIVEN** organization 1 has VMs 1, 2 and 3 in this order
+- **WHEN** a client calls `reorder_vms` with `{"organization_id": 1, "ids": [3, 1, 2]}`
+- **THEN** the call returns `null`
+- **AND** a later `list_vms` returns VM 3, VM 1 and VM 2 in this order
+
+#### Scenario: VM of another organization
+- **GIVEN** organization 1 has VM 1 and organization 2 has VM 2
+- **WHEN** a client calls `reorder_vms` with `{"organization_id": 1, "ids": [1, 2]}`
+- **THEN** the backend answers with error code `-32602`
+
+#### Scenario: VM created in the meantime
+- **GIVEN** a page saw VMs 1 and 2 of organization 1, and another page then created VM 3 in it
+- **WHEN** the first page calls `reorder_vms` with `{"organization_id": 1, "ids": [2, 1]}`
+- **THEN** the backend answers with error code `-32602`
+- **AND** the order of VMs 1, 2 and 3 is unchanged
+
+#### Scenario: Unknown organization
+- **WHEN** a client calls `reorder_vms` with `{"organization_id": 99, "ids": []}`
+- **THEN** the backend answers with error code `-32602`
+
+### Requirement: Reorder notifications
+After `reorder_organizations` succeeds, the backend SHALL send `organizations_reordered` with param `ids` to every connected client. After `reorder_vms` succeeds, it SHALL send `vms_reordered` with params `organization_id` and `ids`. The params SHALL hold the ids of the call. A failed call SHALL send no notification.
+
+#### Scenario: Organizations reordered
+- **GIVEN** two clients are connected
+- **WHEN** one client calls `reorder_organizations` with `{"ids": [2, 1]}`
+- **THEN** both clients receive `{"jsonrpc": "2.0", "method": "organizations_reordered", "params": {"ids": [2, 1]}}`
+
+#### Scenario: VMs reordered
+- **GIVEN** two clients are connected
+- **WHEN** one client calls `reorder_vms` with `{"organization_id": 1, "ids": [2, 1]}`
+- **THEN** both clients receive `{"jsonrpc": "2.0", "method": "vms_reordered", "params": {"organization_id": 1, "ids": [2, 1]}}`
+
+#### Scenario: Rejected reorder
+- **GIVEN** two clients are connected
+- **WHEN** one client calls `reorder_organizations` with `{"ids": [1]}` and the table has two organizations
+- **THEN** no client receives `organizations_reordered`

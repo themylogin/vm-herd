@@ -20,11 +20,19 @@ def context_for(database_path: str, vm: FakeVmHerdVm) -> Context:
 def seed(database_path: str, ip: str | None, provision_state: str | None = None) -> None:
     add_organization(database_path, "truenas", "TrueNAS", 0, "cattle", "TrueNAS-*", "/home/themylogin/Dev/truenas")
     with Session(create_engine(f"sqlite:///{database_path}")) as session:
-        box = Vm(organization_id=1, name="box", ip=ip, title="box", workdir="/root/work", provision_output="")
+        box = Vm(organization_id=1, name="box", ip=ip, title="box", order=0, workdir="/root/work", provision_output="")
         box.provision_state = provision_state
         session.add(box)
         session.add(
-            Vm(organization_id=1, name="other", ip=None, title="other", workdir="/root/work", provision_output="")
+            Vm(
+                organization_id=1,
+                name="other",
+                ip=None,
+                title="other",
+                order=1,
+                workdir="/root/work",
+                provision_output="",
+            )
         )
         session.commit()
 

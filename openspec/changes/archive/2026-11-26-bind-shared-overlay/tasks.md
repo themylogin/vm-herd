@@ -1,0 +1,33 @@
+# Tasks
+
+Unit tests run with `docker compose --profile check run --rm --build check`. Browser tests run with `docker compose -f compose.yaml -f compose.e2e.yaml run --rm --build e2e`, followed by `docker compose -f compose.yaml -f compose.e2e.yaml down -v`.
+
+## 1. vm-herd-fs client and fakes
+
+- [x] 1.1 In `vm_herd/vm_herd_fs.py`, make `OverlayJson` the vm-herd-fs shape `{src, directories}` and drop `IndividualOverlayJson`, `SharedOverlayJson` and the old `OverlayJson`. Add `BindJson {src, dst}` and the methods `bind(src, dst)`, `unbind(dst)` and `binds() -> list[BindJson]`. `binds` sends `{}` as params, like `mounts`. Verify with `tests/test_vm_herd_fs.py`: change the overlay test to `{"src": ..., "directories": [".idea"]}` and the `mounts` item to that shape; add one test each that `bind`, `unbind` and `binds` send the method and params of the vm-herd-fs README, and that `binds` returns the items.
+- [x] 1.2 Add `bind`, `unbind` and `binds` to `FakeVmHerdFs` in `tests/conftest.py`. The fake records `bind` calls as `(src, dst)` and `unbind` calls as `dst`, returns its `binds` list from `binds`, and has the fields `bind_error`, `unbind_error` and `binds_error`. Verify that the check command passes.
+- [x] 1.3 In `tests/e2e/fake_vm_herd_fs.py`, keep a `binds` list: `bind` replaces or adds the item of its `dst`, `unbind` removes the item of its `dst`, `binds` returns the list, and `/control/state` clears it. Verify that the e2e run passes, then run `down -v`.
+
+## 2. Mount sends only individual
+
+- [x] 2.1 Add a typed dict for the stored overlay JSON, `{individual: OverlayJson | None, shared: {src} | None}`, to `vm_herd/organizations.py`. In `mount_vm` of `vm_herd/api.py`, send `individual` as the `overlay` param, or no `overlay` when it is `None` or the organization has no overlay. Verify with `tests/test_api.py`: the parametrized `test_mount_sends_the_overlay_of_the_organization` expects `{"src": "/home/themylogin/Dev/.vm-herd/truenas/overlay", "directories": [".idea"]}` for the full overlay and `None` for an overlay with only `shared`; the delete tests build `cattle_mount` items with the new overlay shape.
+- [x] 2.2 Change `test_mount_in_an_organization_with_overlay_sends_the_overlay` in `tests/e2e/test_ui.py` to expect `"overlay": {"src": "/dev/overlay/four", "directories": [".idea"]}`. Verify that the e2e run passes, then run `down -v`.
+- [x] 2.3 In `README.md`, replace the example config overlay with `individual.src: /home/themylogin/Dev/.vm-herd/truenas/overlay` and `shared.src: /home/themylogin/Dev/truenas-skills`. Rewrite the overlay paragraph: each mount sends `individual` to vm-herd-fs; vm-herd binds `shared` into the work directory of each new VM, so the VM and the view show its entries; a VM created before an entry was added to the store does not show it. Verify that the text matches 2.1 and group 3.
+
+## 3. Bind on creation
+
+- [x] 3.1 In `create_vm` of `vm_herd/api.py`, call `context.fs.bind(shared["src"], context.vm_dir(...))` after `os.makedirs` when the organization has `overlay.shared`. On a `JsonRpcError` or `httpx2.HTTPError`, delete the row, remove the directory with `os.rmdir`, and return `-32000` with the message, before any `create_vm`. Verify with `tests/test_api.py`: a cattle VM with `shared` sends `bind` with `{"src": "/home/themylogin/Dev/truenas-skills", "dst": "/srv/vm-herd/workdir/truenas/suspicious-cartwright"}` before `create_vm`; an overlay with only `individual` and no overlay send nothing to `FakeVmHerdFs`; a failed bind with `.claude: is a symlink` returns that message, sends no `create_vm`, leaves no row and no directory, and sends no `vm_created`.
+- [x] 3.2 In the `create_vm` failure branch, call `context.fs.unbind(dst)` first when step 3.1 bound the directory. When `unbind` fails, skip `os.rmdir`. Delete the row and return the `create_vm` message in both cases. Verify with `tests/test_api.py`: a `create_vm` error `name: taken` after a bind sends `unbind` with `{"dst": "/srv/vm-herd/workdir/truenas/suspicious-cartwright"}`, leaves no directory, and returns `name: taken`; with `unbind_error` set, the result is still `name: taken`, the row is gone, and the directory exists.
+- [x] 3.3 Add a test to `tests/e2e/test_ui.py`: create a VM in `Four` through the add dialog and assert that the fake vm-herd-fs got `bind` with `{"src": "/dev/shared/four", "dst": "/data/workdir/four/<name>"}`. Verify that the e2e run passes, then run `down -v`.
+- [x] 3.4 In the add-VM paragraph of `README.md`, say that a VM of an organization with `overlay.shared` gets the bind before vm-herd-vm creates the machine, and that a failed bind removes the VM and shows the error. Verify that the text matches 3.1.
+
+## 4. Unbind on delete
+
+- [x] 4.1 In `delete_vm` of `vm_herd/api.py`, for a `cattle` VM, call `context.fs.binds()` after the unmount step and before `rmtree`. When an item has `dst == context.vm_dir(...)`, call `context.fs.unbind` with it. A `JsonRpcError` or `httpx2.HTTPError` returns `-32000` with the message and keeps the row and the directory. Verify with `tests/test_api.py`: a bound `box` sends `unbind` with `{"dst": "/srv/vm-herd/workdir/truenas/box"}` before the directory is gone; a bind of `other` sends no `unbind`; an organization without `overlay` and a listed bind of `box` still sends `unbind`; `unbind_error` `unbind: EINVAL` keeps the VM and the directory and returns that message, and a second delete without the error finishes; a pet delete calls no `binds`.
+- [x] 4.2 Extend `test_delete_after_confirmation_removes_the_tab_the_machine_and_the_mount` in `tests/e2e/test_ui.py`: `doomed` in `Four` is created with a bind, and the delete sends `unbind` with `{"dst": "/data/workdir/four/doomed"}`. Verify that the e2e run passes, then run `down -v`.
+- [x] 4.3 In the delete paragraph of `README.md`, add the unbind step between the unmount and the removal of the work directory, and say why: `rm -rf` through a bind mount deletes the files of the shared store. Change "shows only the overlay directories and the shared entries" to "shows only the overlay directories". In the `DATA_DIR` paragraph, require a path without symlinks, because vm-herd-fs lists binds with resolved paths. Verify that the text matches 4.1.
+
+## 5. Integration
+
+- [x] 5.1 Run the check command and the e2e command. Verify that ruff, mypy, the unit tests and the browser tests pass, then run `down -v`.
+- [x] 5.2 Rebuild the dev stack with the real `.env` and the `truenas` overlay of the proposal. Ask the user to create a VM in `TrueNAS`, check that its work directory shows the entries of `/home/themylogin/Dev/truenas-skills`, mount it, delete it, and confirm that `/home/themylogin/Dev/truenas-skills` keeps all its files.

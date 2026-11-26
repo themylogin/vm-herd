@@ -21,10 +21,41 @@ def test_vm_name_is_filled_from_ip_and_unique_per_organization(tmp_path: str, mo
     with engine.connect() as connection:
         rows = connection.execute(text("SELECT name, ip FROM vm ORDER BY id")).all()
         assert rows == [("192.168.0.254", "192.168.0.254"), ("192.168.0.198", "192.168.0.198")]
-        assert connection.execute(text("SELECT type, template, dst FROM organization")).all() == [("cattle", "*", "/")]
+        organizations = connection.execute(text("SELECT type, template, dst, overlay FROM organization")).all()
+        assert organizations == [("cattle", "*", "/", None)]
         provisioning = connection.execute(text("SELECT workdir, provision_state, provision_output FROM vm")).all()
         assert provisioning == [("/root/work", None, ""), ("/root/work", None, "")]
     with engine.begin() as connection, pytest.raises(IntegrityError):
         connection.execute(text("INSERT INTO vm (organization_id, name, title) VALUES (1, '192.168.0.254', 'again')"))
     with engine.begin() as connection:
-        connection.execute(text("INSERT INTO vm (organization_id, name, title) VALUES (1, 'no-ip', 'no-ip')"))
+        connection.execute(
+            text("INSERT INTO vm (organization_id, name, title, \"order\") VALUES (1, 'no-ip', 'no-ip', 2)")
+        )
+
+
+def test_vm_order_follows_the_id_within_each_organization(tmp_path: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DATABASE_PATH", f"{tmp_path}/vm-herd.db")
+    config = Config()
+    config.set_main_option("script_location", "migrations")
+    command.upgrade(config, "0ef7339c3c44")
+    engine = create_engine(f"sqlite:///{tmp_path}/vm-herd.db")
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                'INSERT INTO organization (id, name, title, "order", type, template, dst) '
+                "VALUES (1, 'truenas', 'TrueNAS', 0, 'cattle', '*', '/'), "
+                "(2, 'personal', 'Personal', 1, 'pet', '*', '/%s')"
+            )
+        )
+        connection.execute(
+            text(
+                "INSERT INTO vm (id, organization_id, name, title, workdir, provision_output) "
+                "VALUES (1, 1, 'a', 'a', '/root/work', ''), (2, 2, 'b', 'b', '/root/work', ''), "
+                "(3, 1, 'c', 'c', '/root/work', '')"
+            )
+        )
+
+    command.upgrade(config, "head")
+
+    with engine.connect() as connection:
+        assert connection.execute(text('SELECT id, "order" FROM vm ORDER BY id')).all() == [(1, 0), (2, 0), (3, 1)]

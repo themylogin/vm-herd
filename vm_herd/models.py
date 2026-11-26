@@ -16,6 +16,7 @@ class Organization(Base):
     type: Mapped[str]
     template: Mapped[str]
     dst: Mapped[str]
+    overlay: Mapped[str | None] = mapped_column(Text)
 
 
 class Vm(Base):
@@ -27,6 +28,7 @@ class Vm(Base):
     name: Mapped[str]
     ip: Mapped[str | None]
     title: Mapped[str]
+    order: Mapped[int]
     workdir: Mapped[str]
     provision_state: Mapped[str | None]
     provision_output: Mapped[str] = mapped_column(Text)

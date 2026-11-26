@@ -74,6 +74,21 @@ async def test_start_and_stop_send_the_machine_name() -> None:
 
 
 @pytest.mark.anyio
+async def test_destroy_sends_the_machine_name() -> None:
+    requests: list[httpx2.Request] = []
+    async with httpx2.AsyncClient(transport=daemon(requests, {"jsonrpc": "2.0", "id": 1, "result": None})) as http:
+        await VmHerdVm("http://host.docker.internal:8743", http).destroy_vm("truenas-box")
+
+    assert [str(request.url) for request in requests] == ["http://host.docker.internal:8743/api"]
+    assert json.loads(requests[0].content) == {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "destroy_vm",
+        "params": {"name": "truenas-box"},
+    }
+
+
+@pytest.mark.anyio
 async def test_vm_ip_sends_the_machine_name_and_returns_the_address_or_none() -> None:
     requests: list[httpx2.Request] = []
     found = {"jsonrpc": "2.0", "id": 1, "result": "192.168.0.42"}
@@ -92,8 +107,10 @@ async def test_vm_ip_sends_the_machine_name_and_returns_the_address_or_none() ->
 async def test_jsonrpc_error_raises_with_the_daemon_message() -> None:
     body = {"jsonrpc": "2.0", "id": 1, "error": {"code": -32602, "message": "name: taken"}}
     async with httpx2.AsyncClient(transport=daemon([], body)) as http:
-        with pytest.raises(JsonRpcError, match="^name: taken$"):
+        with pytest.raises(JsonRpcError, match="^name: taken$") as raised:
             await VmHerdVm("http://host.docker.internal:8743", http).start_vm("truenas-box")
+
+    assert raised.value.code == -32602
 
 
 @pytest.mark.anyio

@@ -19,6 +19,12 @@ organizations:
     type: cattle
     template: Four
     dst: /dev/four
+    overlay:
+      individual:
+        src: /dev/overlay/four
+        directories: [".idea"]
+      shared:
+        src: /dev/shared/four
   five:
     title: Five
     type: pet

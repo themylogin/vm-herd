@@ -21,6 +21,8 @@ services:
       HOST_IP: 172.30.0.1
       CLAUDE_DIR: /dev/claude
       PLAYBOOK_PATH: /app/tests/ansible/playbook.yml
+      UID: 1000
+      GID: 1000
     depends_on:
       seed:
         condition: service_completed_successfully

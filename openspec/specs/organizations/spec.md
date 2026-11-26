@@ -18,7 +18,7 @@ Defines where vm-herd keeps its data, how the organizations are configured and v
 - **THEN** the backend does not start, and the error names `DATA_DIR`
 
 ### Requirement: Config file format
-`config.yaml` SHALL have one key `organizations`. It maps each organization name to `title`, `type`, `template` and `dst`. `type` SHALL be `cattle` or `pet`. `template` SHALL be a glob over daemon template names, in the style of `fnmatch`: `*` matches any text, `?` one character. All four fields SHALL be required, non-empty strings.
+`config.yaml` SHALL have one key `organizations`. It maps each organization name to `title`, `type`, `template`, `dst` and an optional `overlay`. `type` SHALL be `cattle` or `pet`. `template` SHALL be a glob over daemon template names, in the style of `fnmatch`: `*` matches any text, `?` one character. `title`, `type`, `template` and `dst` SHALL be required, non-empty strings. `overlay` SHALL have an optional `individual` with `src` and `directories`, and an optional `shared` with `src`. vm-herd sends `individual` with each mount and `shared` with the bind of each new VM.
 
 #### Scenario: Example file
 - **GIVEN** `config.yaml` is
@@ -29,6 +29,12 @@ Defines where vm-herd keeps its data, how the organizations are configured and v
       type: cattle
       template: "TrueNAS-*"
       dst: /home/themylogin/Dev/truenas
+      overlay:
+        individual:
+          src: /home/themylogin/Dev/.vm-herd/truenas/overlay
+          directories: [".idea"]
+        shared:
+          src: /home/themylogin/Dev/truenas-skills
     personal:
       title: Personal
       type: pet
@@ -38,13 +44,18 @@ Defines where vm-herd keeps its data, how the organizations are configured and v
 - **WHEN** the backend starts
 - **THEN** the backend accepts the file
 
+#### Scenario: Overlay with one member
+- **GIVEN** `truenas` has `overlay: {shared: {src: /home/themylogin/Dev/truenas-skills}}`
+- **WHEN** the backend starts
+- **THEN** the backend accepts the file
+
 #### Scenario: Exact template name
 - **GIVEN** `personal` has `template: Ubuntu-CLI`
 - **WHEN** the daemon lists `Ubuntu-CLI` and `Ubuntu-CLI-old`
 - **THEN** only `Ubuntu-CLI` is a template of `personal`
 
 ### Requirement: Config validation
-The backend SHALL validate `config.yaml` on start and SHALL not start when the file is invalid. The error SHALL name the problem. A file is invalid when it has no organization, an unknown key, a duplicate organization name, or an unknown `type`. It is also invalid when `dst` is not an absolute path, contains a NUL byte, or is a `pet` `dst` without `%s`. The backend SHALL not check that `dst` exists.
+The backend SHALL validate `config.yaml` on start and SHALL not start when the file is invalid. The error SHALL name the problem. A file is invalid when it has no organization, an unknown key, a duplicate organization name, or an unknown `type`. It is also invalid when `dst` is not an absolute path, contains a NUL byte, or is a `pet` `dst` without `%s`. It is also invalid when a `pet` has an `overlay`, when an overlay `src` is not an absolute path, or when `directories` is empty or holds a name with `/`. The backend SHALL not check that `dst` or an overlay `src` exists.
 
 #### Scenario: No organization
 - **WHEN** `config.yaml` has `organizations: {}`
@@ -66,17 +77,40 @@ The backend SHALL validate `config.yaml` on start and SHALL not start when the f
 - **WHEN** `dst` is `/nonexistent/%s` for a `pet` organization
 - **THEN** the backend starts
 
+#### Scenario: Pet with overlay
+- **WHEN** `personal` has `type: pet` and an `overlay`
+- **THEN** the backend does not start, and the error names `overlay`
+
+#### Scenario: Relative overlay src
+- **WHEN** `truenas` has `overlay: {individual: {src: overlay, directories: [".idea"]}}`
+- **THEN** the backend does not start
+
+#### Scenario: Unknown overlay key
+- **WHEN** `truenas` has `overlay: {squash: {uid: 1000}}`
+- **THEN** the backend does not start
+
 ### Requirement: Organization table sync
-On each start, the backend SHALL store every organization of `config.yaml` in the `organization` table with `name`, `title`, `order`, `type`, `template` and `dst`. `order` is the position in the file, from 0. A known name SHALL keep its `id`. Its `title`, `order`, `type`, `template` and `dst` SHALL follow the file. A row whose name is no longer in the file SHALL stay unchanged.
+On each start, the backend SHALL store every organization of `config.yaml` in the `organization` table with `name`, `title`, `order`, `type`, `template`, `dst` and `overlay`. `overlay` SHALL be the overlay of the file as JSON, or `NULL` when the file has none. A known name SHALL keep its `id` and its `order`. Its `title`, `type`, `template`, `dst` and `overlay` SHALL follow the file. A new name SHALL get an `order` after the highest `order` in the table, in file order. A row whose name is no longer in the file SHALL stay unchanged.
 
 #### Scenario: New organization
-- **GIVEN** the table has `truenas` with id 1
+- **GIVEN** the table has `truenas` with id 1 and order 0
 - **WHEN** the backend starts with `personal` added to the file
-- **THEN** the table has `truenas` with id 1 and `personal` with a new id, `type` `pet`, `template` `Ubuntu-CLI` and `dst` `/home/themylogin/Dev/%s`
+- **THEN** the table has `truenas` with id 1 and `personal` with a new id, order 1, `type` `pet`, `template` `Ubuntu-CLI`, `dst` `/home/themylogin/Dev/%s` and `overlay` `NULL`
+
+#### Scenario: First start
+- **GIVEN** the table is empty
+- **WHEN** the backend starts with the example file
+- **THEN** `truenas` has order 0 and `personal` has order 1
 
 #### Scenario: Title and order change
+- **GIVEN** `truenas` has order 0 and `personal` has order 1
 - **WHEN** the file renames `truenas` to `title: iX` and moves it to the second position
-- **THEN** after the next start, `truenas` has title `iX` and order 1
+- **THEN** after the next start, `truenas` has title `iX` and order 0, and `personal` has order 1
+
+#### Scenario: New organization after a reorder
+- **GIVEN** the user moved `personal` before `truenas`, so `personal` has order 0 and `truenas` has order 1
+- **WHEN** the backend starts with `lab` added to the top of the file
+- **THEN** `personal` has order 0, `truenas` has order 1 and `lab` has order 2
 
 #### Scenario: dst change
 - **WHEN** the file changes the `dst` of `truenas` to `/home/themylogin/Dev/ix`
@@ -85,6 +119,13 @@ On each start, the backend SHALL store every organization of `config.yaml` in th
 #### Scenario: template change
 - **WHEN** the file changes the `template` of `truenas` to `TrueNAS-25.*`
 - **THEN** after the next start, `truenas` has `template` `TrueNAS-25.*`
+
+#### Scenario: Overlay added and removed
+- **GIVEN** `truenas` has `overlay` `NULL`
+- **WHEN** the file gives `truenas` the overlay of the example file and the backend starts
+- **THEN** `truenas` has an `overlay` whose `individual.directories` is `[".idea"]`
+- **WHEN** the file drops the `overlay` and the backend starts again
+- **THEN** `truenas` has `overlay` `NULL`
 
 #### Scenario: Organization removed from the file
 - **GIVEN** the table has `personal`
@@ -107,3 +148,21 @@ Each VM SHALL belong to exactly one organization through `vm.organization_id`. E
 - **GIVEN** `truenas` has the VM `box`
 - **WHEN** the user creates the VM `box` in `personal`
 - **THEN** both VMs exist
+
+### Requirement: VM order
+Each VM SHALL have an `order` within its organization. A new VM SHALL get an `order` after the highest `order` of its organization, or 0 when the organization has no VM. The dev seed SHALL give its VMs positions in the same way.
+
+#### Scenario: New VM at the end
+- **GIVEN** `truenas` has VMs with order 0 and 1
+- **WHEN** the user creates the VM `box` in `truenas`
+- **THEN** `box` has order 2
+
+#### Scenario: First VM of an organization
+- **GIVEN** `personal` has no VM
+- **WHEN** the user creates the VM `box` in `personal`
+- **THEN** `box` has order 0
+
+#### Scenario: Existing VMs after the upgrade
+- **GIVEN** a database without `vm.order` where `truenas` has VMs 1 and 3, and `personal` has VM 2
+- **WHEN** the migrations run
+- **THEN** VM 1 has order 0, VM 3 has order 1, and VM 2 has order 0

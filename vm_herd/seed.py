@@ -1,7 +1,7 @@
 import os
 import sys
 
-from sqlalchemy import create_engine, select
+from sqlalchemy import create_engine, func, select
 from sqlalchemy.orm import Session
 
 from vm_herd.models import Organization, Vm
@@ -13,7 +13,18 @@ with Session(engine) as session:
     for pair in sys.argv[1:]:
         name, ip = pair.split("=")
         organization = session.scalars(select(Organization).where(Organization.name == name)).one()
+        order = session.scalar(
+            select(func.coalesce(func.max(Vm.order) + 1, 0)).where(Vm.organization_id == organization.id)
+        )
         session.add(
-            Vm(organization_id=organization.id, name=ip, ip=ip, title=ip, workdir="/root/work", provision_output="")
+            Vm(
+                organization_id=organization.id,
+                name=ip,
+                ip=ip,
+                title=ip,
+                order=order,
+                workdir="/root/work",
+                provision_output="",
+            )
         )
     session.commit()

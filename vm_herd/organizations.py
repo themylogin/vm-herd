@@ -1,12 +1,14 @@
 from collections.abc import Hashable
-from typing import Any, Literal, Self
+import json
+from typing import Annotated, Any, Literal, Self, TypedDict
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
-from sqlalchemy import select
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 import yaml
 
 from vm_herd.models import Organization
+from vm_herd.vm_herd_fs import OverlayJson
 
 
 class UniqueKeyLoader(yaml.SafeLoader):
@@ -20,27 +22,68 @@ class UniqueKeyLoader(yaml.SafeLoader):
         return super().construct_mapping(node, deep)
 
 
+def absolute_path(path: str) -> str:
+    if not path.startswith("/"):
+        raise ValueError("must be an absolute path")
+    if "\0" in path:
+        raise ValueError("must not contain a NUL byte")
+    return path
+
+
+def directory_name(name: str) -> str:
+    if not name or "/" in name or "\0" in name:
+        raise ValueError("must be a directory name without /")
+    return name
+
+
+class IndividualOverlay(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    src: Annotated[str, AfterValidator(absolute_path)]
+    directories: list[Annotated[str, AfterValidator(directory_name)]] = Field(min_length=1)
+
+
+class SharedOverlay(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    src: Annotated[str, AfterValidator(absolute_path)]
+
+
+class Overlay(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    individual: IndividualOverlay | None = None
+    shared: SharedOverlay | None = None
+
+
+class SharedOverlayJson(TypedDict):
+    src: str
+
+
+class StoredOverlayJson(TypedDict):
+    individual: OverlayJson | None
+    shared: SharedOverlayJson | None
+
+
 class OrganizationConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     title: str = Field(min_length=1)
     type: Literal["cattle", "pet"]
     template: str = Field(min_length=1)
-    dst: str = Field(min_length=1)
-
-    @field_validator("dst")
-    @classmethod
-    def dst_is_absolute_path(cls, dst: str) -> str:
-        if not dst.startswith("/"):
-            raise ValueError("must be an absolute path")
-        if "\0" in dst:
-            raise ValueError("must not contain a NUL byte")
-        return dst
+    dst: Annotated[str, AfterValidator(absolute_path)]
+    overlay: Overlay | None = None
 
     @model_validator(mode="after")
     def pet_dst_has_placeholder(self) -> Self:
         if self.type == "pet" and "%s" not in self.dst:
             raise ValueError("dst of a pet organization must contain %s")
+        return self
+
+    @model_validator(mode="after")
+    def overlay_only_for_cattle(self) -> Self:
+        if self.type == "pet" and self.overlay is not None:
+            raise ValueError("overlay is only allowed for a cattle organization")
         return self
 
 
@@ -56,14 +99,17 @@ def load_config(path: str) -> Config:
 
 
 def sync_organizations(session: Session, config: Config) -> None:
-    for order, (name, organization) in enumerate(config.organizations.items()):
+    for name, organization in config.organizations.items():
         row = session.scalar(select(Organization).where(Organization.name == name))
         if row is None:
-            row = Organization(name=name)
+            order = session.scalar(select(func.coalesce(func.max(Organization.order) + 1, 0)))
+            row = Organization(name=name, order=order)
             session.add(row)
         row.title = organization.title
-        row.order = order
         row.type = organization.type
         row.template = organization.template
         row.dst = organization.dst
+        row.overlay = None
+        if organization.overlay is not None:
+            row.overlay = json.dumps(organization.overlay.model_dump())
     session.commit()

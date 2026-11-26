@@ -68,6 +68,11 @@ async def api(request: Request) -> Response:
         set_machine_state(params["name"], "running")
     if method == "stop_vm":
         set_machine_state(params["name"], "poweroff")
+    if method == "destroy_vm":
+        if not any(machine["name"] == params["name"] for machine in state["machines"]):
+            error = {"code": -32602, "message": f"No VM named {params['name']!r}"}
+            return JSONResponse({"jsonrpc": "2.0", "id": body["id"], "error": error})
+        state["machines"] = [machine for machine in state["machines"] if machine["name"] != params["name"]]
     if method == "vm_ip":
         result = state["ips"].get(params["name"])
     return JSONResponse({"jsonrpc": "2.0", "id": body["id"], "result": result})

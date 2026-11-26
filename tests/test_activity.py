@@ -120,7 +120,15 @@ async def test_vm_without_ip_is_not_polled_and_not_busy(database_path: str) -> N
     add_vms(database_path, 1, "192.168.0.254")
     with Session(create_engine(f"sqlite:///{database_path}")) as session:
         session.add(
-            Vm(organization_id=1, name="no-ip", ip=None, title="no-ip", workdir="/root/work", provision_output="")
+            Vm(
+                organization_id=1,
+                name="no-ip",
+                ip=None,
+                title="no-ip",
+                order=1,
+                workdir="/root/work",
+                provision_output="",
+            )
         )
         session.commit()
     context = context_for(database_path, 1)
