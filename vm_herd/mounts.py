@@ -3,7 +3,7 @@ import logging
 import httpx2
 from sqlalchemy import select
 
-from vm_herd.api import Context
+from vm_herd.context import Context
 from vm_herd.jsonrpc import JsonRpcError
 from vm_herd.models import Organization, Vm
 

@@ -2,15 +2,15 @@ import httpx2
 import pytest
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from tests.conftest import FakeVmHerdFs, FakeVmHerdVm, add_organization, add_vms
-from vm_herd.api import Context
+from tests.conftest import ANSIBLE, FakeVmHerdFs, FakeVmHerdVm, add_organization, add_vms
+from vm_herd.context import Context
 from vm_herd.machines import load_running
 from vm_herd.vm_herd_vm import MachineJson
 
 
 def context_for(database_path: str, vm: FakeVmHerdVm) -> Context:
     sessionmaker = async_sessionmaker(create_async_engine(f"sqlite+aiosqlite:///{database_path}"))
-    return Context(sessionmaker, "/srv/vm-herd", "/tmp/workdir", FakeVmHerdFs(), vm)
+    return Context(sessionmaker, "/srv/vm-herd", "/tmp/workdir", FakeVmHerdFs(), vm, ANSIBLE)
 
 
 def seed(database_path: str) -> None:

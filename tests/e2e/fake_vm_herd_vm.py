@@ -19,11 +19,14 @@ VM = {
 }
 DEFAULTS: dict[str, Any] = {
     "templates": [
-        {"name": "Five", "template": {"vm": VM}},
+        {"name": "Five", "template": {"workdir": "/root/work", "vm": VM}},
         {"name": "Four", "template": {"workdir": "/root/work", "vm": VM}},
-        {"name": "One-25.04", "template": {"vm": VM | {"cpus": 2, "memory": 4096, "disks": 2, "disk_size": 8}}},
+        {
+            "name": "One-25.04",
+            "template": {"workdir": "/root/work", "vm": VM | {"cpus": 2, "memory": 4096, "disks": 2, "disk_size": 8}},
+        },
         {"name": "One-25.10", "template": {"workdir": "/root/work", "vm": VM}},
-        {"name": "Two", "template": {"vm": VM}},
+        {"name": "Two", "template": {"workdir": "/root/work", "vm": VM}},
     ],
     "machines": [
         {"name": "one-172.30.0.11", "state": "running", "mac": "08:00:27:00:00:11"},
@@ -32,6 +35,7 @@ DEFAULTS: dict[str, Any] = {
     ],
     "errors": {},
     "delays": {},
+    "ips": {},
 }
 state = deepcopy(DEFAULTS)
 requests: list[dict[str, Any]] = []
@@ -64,6 +68,8 @@ async def api(request: Request) -> Response:
         set_machine_state(params["name"], "running")
     if method == "stop_vm":
         set_machine_state(params["name"], "poweroff")
+    if method == "vm_ip":
+        result = state["ips"].get(params["name"])
     return JSONResponse({"jsonrpc": "2.0", "id": body["id"], "result": result})
 
 

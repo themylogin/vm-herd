@@ -24,24 +24,24 @@ def organization(template: str) -> Organization:
 async def test_glob_keeps_matching_templates_in_daemon_order() -> None:
     daemon = FakeVmHerdVm()
     daemon.templates = [
-        {"name": "TrueNAS-25.04", "template": {"vm": TRUENAS_VM | {"cpus": 2}}},
+        {"name": "TrueNAS-25.04", "template": {"workdir": "/root/work", "vm": TRUENAS_VM | {"cpus": 2}}},
         {"name": "TrueNAS-25.10", "template": {"workdir": "/root/work", "vm": TRUENAS_VM}},
-        {"name": "Ubuntu-CLI", "template": {"vm": TRUENAS_VM}},
+        {"name": "Ubuntu-CLI", "template": {"workdir": "/root/work", "vm": TRUENAS_VM}},
     ]
 
     templates = await templates_of(daemon, organization("TrueNAS-*"))
 
     assert list(templates) == ["TrueNAS-25.04", "TrueNAS-25.10"]
     assert templates["TrueNAS-25.04"].vm.cpus == 2
-    assert templates["TrueNAS-25.10"].model_dump() == {"vm": TRUENAS_VM}
+    assert templates["TrueNAS-25.10"].model_dump() == {"workdir": "/root/work", "vm": TRUENAS_VM}
 
 
 @pytest.mark.anyio
 async def test_exact_glob_matches_the_name_only() -> None:
     daemon = FakeVmHerdVm()
     daemon.templates = [
-        {"name": "Ubuntu-CLI", "template": {"vm": TRUENAS_VM}},
-        {"name": "Ubuntu-CLI-old", "template": {"vm": TRUENAS_VM}},
+        {"name": "Ubuntu-CLI", "template": {"workdir": "/root/work", "vm": TRUENAS_VM}},
+        {"name": "Ubuntu-CLI-old", "template": {"workdir": "/root/work", "vm": TRUENAS_VM}},
     ]
 
     assert list(await templates_of(daemon, organization("Ubuntu-CLI"))) == ["Ubuntu-CLI"]
@@ -50,7 +50,7 @@ async def test_exact_glob_matches_the_name_only() -> None:
 @pytest.mark.anyio
 async def test_no_match_is_empty() -> None:
     daemon = FakeVmHerdVm()
-    daemon.templates = [{"name": "Ubuntu-CLI", "template": {"vm": TRUENAS_VM}}]
+    daemon.templates = [{"name": "Ubuntu-CLI", "template": {"workdir": "/root/work", "vm": TRUENAS_VM}}]
 
     assert await templates_of(daemon, organization("TrueNAS-*")) == {}
 
@@ -59,7 +59,16 @@ async def test_no_match_is_empty() -> None:
 async def test_incomplete_template_fails_and_names_it() -> None:
     daemon = FakeVmHerdVm()
     vm = {key: value for key, value in TRUENAS_VM.items() if key != "memory"}
-    daemon.templates = [{"name": "TrueNAS-25.10", "template": {"vm": vm}}]
+    daemon.templates = [{"name": "TrueNAS-25.10", "template": {"workdir": "/root/work", "vm": vm}}]
 
     with pytest.raises(JsonRpcError, match="^template 'TrueNAS-25.10': vm.memory: Field required$"):
+        await templates_of(daemon, organization("TrueNAS-*"))
+
+
+@pytest.mark.anyio
+async def test_template_without_workdir_fails_and_names_it() -> None:
+    daemon = FakeVmHerdVm()
+    daemon.templates = [{"name": "TrueNAS-25.10", "template": {"vm": TRUENAS_VM}}]
+
+    with pytest.raises(JsonRpcError, match="^template 'TrueNAS-25.10': workdir: Field required$"):
         await templates_of(daemon, organization("TrueNAS-*"))

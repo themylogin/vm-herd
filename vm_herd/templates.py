@@ -18,6 +18,7 @@ class VmBlock(BaseModel):
 
 
 class Template(BaseModel):
+    workdir: str
     vm: VmBlock
 
 

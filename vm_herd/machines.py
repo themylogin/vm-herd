@@ -2,7 +2,7 @@ import logging
 
 import httpx2
 
-from vm_herd.api import Context, apply_states
+from vm_herd.context import Context, apply_states
 from vm_herd.jsonrpc import JsonRpcError
 
 logger = logging.getLogger(__name__)

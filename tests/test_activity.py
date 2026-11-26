@@ -4,16 +4,16 @@ from sqlalchemy import create_engine
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.orm import Session
 
-from tests.conftest import FakeVmHerdFs, FakeVmHerdVm, add_organization, add_vms
+from tests.conftest import ANSIBLE, FakeVmHerdFs, FakeVmHerdVm, add_organization, add_vms
 from vm_herd import activity
-from vm_herd.api import Context, VmJson
 from vm_herd.codeg import ConversationStatus
+from vm_herd.context import Context, VmJson
 from vm_herd.models import Vm
 
 
 def context_for(database_path: str, *running: int) -> Context:
     sessionmaker = async_sessionmaker(create_async_engine(f"sqlite+aiosqlite:///{database_path}"))
-    context = Context(sessionmaker, "/srv/vm-herd", "/tmp/workdir", FakeVmHerdFs(), FakeVmHerdVm())
+    context = Context(sessionmaker, "/srv/vm-herd", "/tmp/workdir", FakeVmHerdFs(), FakeVmHerdVm(), ANSIBLE)
     context.running = dict.fromkeys(running, True)
     return context
 
@@ -89,6 +89,8 @@ async def test_notifies_only_on_change(database_path: str, monkeypatch: pytest.M
             "busy": True,
             "mounted": False,
             "running": True,
+            "ip_pending": False,
+            "provision": None,
         }
     ]
 
@@ -117,7 +119,9 @@ async def test_vm_without_ip_is_not_polled_and_not_busy(database_path: str) -> N
     add_organization(database_path, "truenas", "TrueNAS", 0, "cattle", "TrueNAS-*", "/home/themylogin/Dev/truenas")
     add_vms(database_path, 1, "192.168.0.254")
     with Session(create_engine(f"sqlite:///{database_path}")) as session:
-        session.add(Vm(organization_id=1, name="no-ip", ip=None, title="no-ip"))
+        session.add(
+            Vm(organization_id=1, name="no-ip", ip=None, title="no-ip", workdir="/root/work", provision_output="")
+        )
         session.commit()
     context = context_for(database_path, 1)
     polled: list[str] = []

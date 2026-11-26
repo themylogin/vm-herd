@@ -5,8 +5,8 @@ import logging
 import httpx2
 from sqlalchemy import select
 
-from vm_herd.api import Context, broadcast, vm_json
 from vm_herd.codeg import ConversationStatus
+from vm_herd.context import Context, broadcast, vm_json
 from vm_herd.models import Vm
 
 FetchStatuses = Callable[[str], Awaitable[list[ConversationStatus]]]

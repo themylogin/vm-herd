@@ -30,7 +30,7 @@ The daemon machine of a VM SHALL be named `<organization name>-<VM name>`. The b
 - **THEN** their machines are `truenas-box` and `other-box`
 
 ### Requirement: Templates of an organization
-The templates of an organization SHALL be the daemon templates whose name matches the organization `template` glob, in daemon order. Each template SHALL carry the `cpus`, `memory`, `disks` and `disk_size` of its `vm` block. A template whose `vm` block lacks one of `os_type`, `cpus`, `memory`, `disks`, `disk_size`, `bridge_adapter` or `efi` SHALL fail the listing with an error that names the template.
+The templates of an organization SHALL be the daemon templates whose name matches the organization `template` glob, in daemon order. Each template SHALL carry `workdir`, the mount point of the work directory on the VM, and the `cpus`, `memory`, `disks` and `disk_size` of its `vm` block. A template without `workdir`, or whose `vm` block lacks one of `os_type`, `cpus`, `memory`, `disks`, `disk_size`, `bridge_adapter` or `efi`, SHALL fail the listing with an error that names the template.
 
 #### Scenario: Glob match
 - **GIVEN** the daemon lists `TrueNAS-25.04`, `TrueNAS-25.10` and `Ubuntu-CLI`
@@ -39,7 +39,7 @@ The templates of an organization SHALL be the daemon templates whose name matche
 - **THEN** the result is `TrueNAS-25.04` and `TrueNAS-25.10`, in this order
 
 #### Scenario: Template defaults
-- **GIVEN** the template `TrueNAS-25.10` has `vm: {os_type: Debian_64, cpus: 4, memory: 6144, disks: 6, disk_size: 16, bridge_adapter: enp3s0, efi: true}`
+- **GIVEN** the template `TrueNAS-25.10` has `workdir: /root/work` and `vm: {os_type: Debian_64, cpus: 4, memory: 6144, disks: 6, disk_size: 16, bridge_adapter: enp3s0, efi: true}`
 - **WHEN** the backend lists the templates of `truenas`
 - **THEN** the item of `TrueNAS-25.10` has `cpus` 4, `memory` 6144, `disks` 6 and `disk_size` 16
 
@@ -52,6 +52,11 @@ The templates of an organization SHALL be the daemon templates whose name matche
 - **GIVEN** the template `TrueNAS-25.10` has no `memory`
 - **WHEN** the backend lists the templates of `truenas`
 - **THEN** the listing fails with an error that contains `TrueNAS-25.10`
+
+#### Scenario: Template without workdir
+- **GIVEN** the template `TrueNAS-25.10` has no `workdir`
+- **WHEN** the backend lists the templates of `truenas`
+- **THEN** the listing fails with an error that contains `TrueNAS-25.10` and `workdir`
 
 ### Requirement: Machine creation
 After the row and the work directory of a new VM exist, the backend SHALL call `create_vm` at the daemon with the machine name, the chosen template, `cpus`, `memory`, `disks` and `disk_size` from the request, and `os_type`, `bridge_adapter` and `efi` from the template. A template that is not a template of the organization SHALL fail the creation before any row exists.
@@ -150,3 +155,59 @@ On start and on refresh, the backend SHALL call `list_vms` at the daemon. A VM S
 - **WHEN** the user refreshes
 - **THEN** the caller gets an error that names the connection failure
 - **AND** `a` is still running
+
+### Requirement: IP resolution after Start
+After a successful Start, the backend SHALL call `vm_ip` at the daemon with the machine name about every 5 seconds until the daemon answers an address. It SHALL then store the address as the `ip` of the VM. A failed call SHALL log a warning and SHALL not end the resolution.
+
+#### Scenario: Address arrives
+- **GIVEN** the user started the VM `box` of `truenas` and it has no `ip`
+- **WHEN** the daemon answers `vm_ip` for `truenas-box` with `192.168.0.42`
+- **THEN** the VM has `ip` `192.168.0.42` within 10 seconds
+
+#### Scenario: No lease yet
+- **GIVEN** the user started the VM `box` and the daemon answers `vm_ip` with `null`
+- **WHEN** a resolution cycle runs
+- **THEN** the `ip` of the VM is unchanged
+- **AND** the backend asks again in the next cycle
+
+#### Scenario: Known IP is checked again
+- **GIVEN** the VM `box` has `ip` `192.168.0.42` and the user starts it
+- **WHEN** the daemon answers `vm_ip` with `192.168.0.43`
+- **THEN** the VM has `ip` `192.168.0.43`
+
+#### Scenario: Daemon fails
+- **GIVEN** the user started the VM `box` and the daemon answers `vm_ip` with error `-32000` and message `ssh: connect to host 192.168.0.1 port 22: Connection refused`
+- **WHEN** a resolution cycle runs
+- **THEN** the log has a warning that names vm-herd-vm and the machine
+- **AND** the backend asks again in the next cycle
+
+### Requirement: IP resolution ends with the VM
+The backend SHALL stop the resolution of a VM when the VM stops: after `stop_vm`, or when a refresh finds its machine not running. The backend SHALL not resolve a VM that it did not start.
+
+#### Scenario: Stopped while resolving
+- **GIVEN** the resolution of the VM `box` runs
+- **WHEN** the user stops `box`
+- **THEN** the backend sends no further `vm_ip` for `truenas-box`
+
+#### Scenario: Refresh finds it stopped
+- **GIVEN** the resolution of the VM `box` runs and the daemon lists `truenas-box` with state `poweroff`
+- **WHEN** the user refreshes
+- **THEN** the backend sends no further `vm_ip` for `truenas-box`
+
+#### Scenario: Running on backend start
+- **GIVEN** the VM `box` has no `ip` and the daemon lists `truenas-box` with state `running`
+- **WHEN** the backend starts
+- **THEN** the backend sends no `vm_ip` for `truenas-box`
+
+### Requirement: Work directory mount point of a VM
+A new VM SHALL store the `workdir` of its template as its own `workdir`. The value SHALL not change when the template changes later.
+
+#### Scenario: Creation copies the mount point
+- **GIVEN** the template `TrueNAS-25.10` has `workdir: /root/work`
+- **WHEN** the user creates `box` in `truenas` with template `TrueNAS-25.10`
+- **THEN** the row of `box` has `workdir` `/root/work`
+
+#### Scenario: Template changes afterwards
+- **GIVEN** `box` has `workdir` `/root/work` and the daemon template now has `workdir: /srv/work`
+- **WHEN** the backend reads the row of `box`
+- **THEN** its `workdir` is still `/root/work`

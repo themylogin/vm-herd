@@ -74,6 +74,21 @@ async def test_start_and_stop_send_the_machine_name() -> None:
 
 
 @pytest.mark.anyio
+async def test_vm_ip_sends_the_machine_name_and_returns_the_address_or_none() -> None:
+    requests: list[httpx2.Request] = []
+    found = {"jsonrpc": "2.0", "id": 1, "result": "192.168.0.42"}
+    async with httpx2.AsyncClient(transport=daemon(requests, found)) as http:
+        assert await VmHerdVm("http://host.docker.internal:8743", http).vm_ip("truenas-box") == "192.168.0.42"
+    async with httpx2.AsyncClient(transport=daemon(requests, {"jsonrpc": "2.0", "id": 1, "result": None})) as http:
+        assert await VmHerdVm("http://host.docker.internal:8743", http).vm_ip("truenas-box") is None
+
+    assert [json.loads(request.content) for request in requests] == [
+        {"jsonrpc": "2.0", "id": 1, "method": "vm_ip", "params": {"name": "truenas-box"}},
+        {"jsonrpc": "2.0", "id": 1, "method": "vm_ip", "params": {"name": "truenas-box"}},
+    ]
+
+
+@pytest.mark.anyio
 async def test_jsonrpc_error_raises_with_the_daemon_message() -> None:
     body = {"jsonrpc": "2.0", "id": 1, "error": {"code": -32602, "message": "name: taken"}}
     async with httpx2.AsyncClient(transport=daemon([], body)) as http:

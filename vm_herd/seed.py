@@ -13,5 +13,7 @@ with Session(engine) as session:
     for pair in sys.argv[1:]:
         name, ip = pair.split("=")
         organization = session.scalars(select(Organization).where(Organization.name == name)).one()
-        session.add(Vm(organization_id=organization.id, name=ip, ip=ip, title=ip))
+        session.add(
+            Vm(organization_id=organization.id, name=ip, ip=ip, title=ip, workdir="/root/work", provision_output="")
+        )
     session.commit()

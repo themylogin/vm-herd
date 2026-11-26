@@ -1,0 +1,19 @@
+- hosts: all
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Report the variables
+      ansible.builtin.debug:
+        msg: >-
+          Provisioning {{ inventory_hostname }}: {{ host_ip }}:{{ workdir_src }} on {{ workdir }},
+          {{ host_ip }}:{{ claude_dir }} on /root/.claude, key {{ ssh_pub_key }}
+
+    - name: Take time like a real run
+      ansible.builtin.wait_for:
+        timeout: 2
+      when: inventory_hostname == "172.30.0.99"
+
+    - name: Fail the unreachable host
+      ansible.builtin.fail:
+        msg: boom
+      when: inventory_hostname == "172.30.0.99"

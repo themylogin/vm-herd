@@ -1,5 +1,3 @@
-from dataclasses import dataclass, field
-import json
 import os
 from typing import TypedDict
 
@@ -7,14 +5,12 @@ import httpx2
 from jsonrpcserver import Error, InvalidParams, Result, Success
 from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
-from starlette.websockets import WebSocket
 
+from vm_herd import provision
+from vm_herd.context import Context, apply_states, broadcast, vm_json
 from vm_herd.jsonrpc import JsonRpcError
 from vm_herd.models import Organization, Vm
 from vm_herd.templates import templates_of
-from vm_herd.vm_herd_fs import VmHerdFs
-from vm_herd.vm_herd_vm import MachineJson, VmHerdVm
 
 
 class OrganizationJson(TypedDict):
@@ -31,70 +27,6 @@ class TemplateJson(TypedDict):
     memory: int
     disks: int
     disk_size: int
-
-
-class VmJson(TypedDict):
-    id: int
-    organization_id: int
-    name: str
-    ip: str | None
-    title: str
-    busy: bool
-    mounted: bool
-    running: bool
-
-
-@dataclass
-class Context:
-    sessionmaker: async_sessionmaker[AsyncSession]
-    data_dir: str
-    workdir: str
-    fs: VmHerdFs
-    vm: VmHerdVm
-    busy: dict[int, bool] = field(default_factory=dict)
-    mounted: dict[int, int] = field(default_factory=dict)
-    running: dict[int, bool] = field(default_factory=dict)
-    sockets: set[WebSocket] = field(default_factory=set)
-
-    def vm_dir(self, organization_name: str, vm_name: str) -> str:
-        return f"{self.data_dir}/workdir/{organization_name}/{vm_name}"
-
-    def machine_name(self, organization_name: str, vm_name: str) -> str:
-        return f"{organization_name}-{vm_name}"
-
-
-def vm_json(context: Context, vm: Vm) -> VmJson:
-    return {
-        "id": vm.id,
-        "organization_id": vm.organization_id,
-        "name": vm.name,
-        "ip": vm.ip,
-        "title": vm.title,
-        "busy": context.busy.get(vm.id, False),
-        "mounted": context.mounted.get(vm.organization_id) == vm.id,
-        "running": context.running.get(vm.id, False),
-    }
-
-
-async def apply_states(context: Context, items: list[MachineJson]) -> list[Vm]:
-    running_by_machine = {item["name"]: item["state"] == "running" for item in items}
-    changed = []
-    async with context.sessionmaker() as session:
-        rows = await session.execute(select(Vm, Organization.name).join(Organization))
-        for vm, organization_name in rows:
-            running = running_by_machine.get(context.machine_name(organization_name, vm.name), False)
-            if context.running.get(vm.id, False) != running:
-                changed.append(vm)
-            context.running[vm.id] = running
-            if not running:
-                context.busy.pop(vm.id, None)
-    return changed
-
-
-async def broadcast(context: Context, method: str, vm: VmJson) -> None:
-    message = json.dumps({"jsonrpc": "2.0", "method": method, "params": vm})
-    for socket in list(context.sockets):
-        await socket.send_text(message)
 
 
 async def list_organizations(context: Context) -> Result:
@@ -177,7 +109,14 @@ async def create_vm(
     block = templates[template].vm
     directory = f"{context.workdir}/{organization.name}/{name}"
     async with context.sessionmaker() as session:
-        vm = Vm(organization_id=organization_id, name=name, ip=None, title=name)
+        vm = Vm(
+            organization_id=organization_id,
+            name=name,
+            ip=None,
+            title=name,
+            workdir=templates[template].workdir,
+            provision_output="",
+        )
         session.add(vm)
         try:
             await session.flush()
@@ -246,6 +185,7 @@ async def start_vm(context: Context, id: int) -> Result:
     except (JsonRpcError, httpx2.HTTPError) as error:
         return Error(-32000, str(error))
     context.running[vm.id] = True
+    context.ip_pending.add(vm.id)
     await broadcast(context, "vm_updated", vm_json(context, vm))
     return Success(None)
 
@@ -262,6 +202,7 @@ async def stop_vm(context: Context, id: int) -> Result:
         return Error(-32000, str(error))
     context.running[vm.id] = False
     context.busy.pop(vm.id, None)
+    context.ip_pending.discard(vm.id)
     await broadcast(context, "vm_updated", vm_json(context, vm))
     return Success(None)
 
@@ -274,3 +215,24 @@ async def refresh_vms(context: Context) -> Result:
     for vm in await apply_states(context, items):
         await broadcast(context, "vm_updated", vm_json(context, vm))
     return Success(None)
+
+
+async def provision_vm(context: Context, id: int) -> Result:
+    async with context.sessionmaker() as session:
+        vm = await session.get(Vm, id)
+        if vm is None:
+            return InvalidParams(f"No VM with id {id}")
+    if vm.ip is None:
+        return Error(-32000, f"VM {vm.name!r} has no IP")
+    if vm.provision_state == "running":
+        return Error(-32000, f"VM {vm.name!r} has a running provision")
+    await provision.start(context, id)
+    return Success(None)
+
+
+async def provision_output(context: Context, id: int) -> Result:
+    async with context.sessionmaker() as session:
+        output = await session.scalar(select(Vm.provision_output).where(Vm.id == id))
+    if output is None:
+        return InvalidParams(f"No VM with id {id}")
+    return Success(output)

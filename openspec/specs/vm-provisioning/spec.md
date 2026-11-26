@@ -1,0 +1,158 @@
+# vm-provisioning Specification
+
+## Purpose
+
+Defines how vm-herd configures a booted VM over SSH with Ansible: the host settings it needs, when a run starts, what the playbook does on the VM, and how the state and the output of a run are kept.
+
+## Requirements
+
+### Requirement: Host settings for provisioning
+`.env` SHALL require `HOST_IP`, `CLAUDE_DIR`, `SSH_KEY` and `SSH_PUB_KEY`. `HOST_IP` is the address of the workstation as the VMs see it. `CLAUDE_DIR` is an absolute path on the workstation. `SSH_KEY` and `SSH_PUB_KEY` are the paths of the private and the public key on the workstation. Compose SHALL mount both key files read-only into the backend container.
+
+#### Scenario: HOST_IP missing
+- **WHEN** `.env` has no `HOST_IP` and the user runs `docker compose up`
+- **THEN** Compose stops with an error that names `HOST_IP`
+
+#### Scenario: CLAUDE_DIR missing
+- **WHEN** `.env` has no `CLAUDE_DIR` and the user runs `docker compose up`
+- **THEN** Compose stops with an error that names `CLAUDE_DIR`
+
+#### Scenario: Key mounted
+- **GIVEN** `.env` has `SSH_KEY=/home/themylogin/.ssh/id_rsa` and `SSH_PUB_KEY=/home/themylogin/.ssh/id_rsa.pub`
+- **WHEN** the backend container runs
+- **THEN** it reads the private key at `/ssh/id_rsa` and the public key at `/ssh/id_rsa.pub`, and cannot write them
+
+### Requirement: Backend user
+`.env` SHALL require `UID` and `GID`. The backend, the migration and the seed processes SHALL run as this user and group in their containers. Files that the backend creates under `DATA_DIR` SHALL belong to this user.
+
+#### Scenario: UID missing
+- **WHEN** `.env` has no `UID` and the user runs `docker compose up`
+- **THEN** Compose stops with an error that names `UID`
+
+#### Scenario: Work directory owner
+- **GIVEN** `.env` has `UID=1000` and `GID=1000`
+- **WHEN** the user creates the VM `suspicious-cartwright` in `truenas`
+- **THEN** `DATA_DIR/workdir/truenas/suspicious-cartwright` belongs to user 1000 and group 1000 on the workstation
+
+### Requirement: Playbook in the image
+The repository SHALL hold an `ansible` directory with the playbook `playbook.yml`. The backend image SHALL hold a copy of this directory and the `ansible-playbook` program.
+
+#### Scenario: Image content
+- **WHEN** the backend image is built
+- **THEN** `ansible-playbook --version` succeeds in the container
+- **AND** `/app/ansible/playbook.yml` exists in the container
+
+### Requirement: Run after the first IP
+When the IP resolution of a VM stores an address and the VM has no provision state, the backend SHALL start a provision run for that VM. A VM with a provision state SHALL get no run from the IP resolution.
+
+#### Scenario: New VM gets its IP
+- **GIVEN** the VM `box` of `truenas` was never provisioned and the user started it
+- **WHEN** the daemon answers `vm_ip` for `truenas-box` with `192.168.0.42`
+- **THEN** the backend starts a provision run for `box` against `192.168.0.42`
+
+#### Scenario: Provisioned VM starts again
+- **GIVEN** the VM `box` has the provision state `done` and the user starts it
+- **WHEN** the daemon answers `vm_ip` with `192.168.0.42`
+- **THEN** the backend starts no provision run
+
+#### Scenario: Failed VM starts again
+- **GIVEN** the VM `box` has the provision state `failed` and the user starts it
+- **WHEN** the daemon answers `vm_ip` with `192.168.0.42`
+- **THEN** the backend starts no provision run
+
+### Requirement: Run on request
+On request, the backend SHALL start a provision run for a VM that has an `ip` and no active run. A request for a VM without `ip` or with an active run SHALL fail with a message that names the cause.
+
+#### Scenario: Provision again
+- **GIVEN** the VM `box` has `ip` `192.168.0.42` and the provision state `failed`
+- **WHEN** the user requests a run
+- **THEN** the backend starts a provision run against `192.168.0.42`
+
+#### Scenario: No IP
+- **GIVEN** the VM `box` has `ip` `null`
+- **WHEN** the user requests a run
+- **THEN** the request fails with a message that says the VM has no IP
+
+#### Scenario: Run active
+- **GIVEN** the VM `box` has the provision state `running`
+- **WHEN** the user requests a run
+- **THEN** the request fails with a message that says a run is active
+
+### Requirement: Playbook command
+A run SHALL execute the image playbook against the `ip` of the VM as user `root` with the private key at `/ssh/id_rsa`. The run SHALL pass `host_ip` from `HOST_IP`, `workdir_src` as `<DATA_DIR>/workdir/<organization name>/<VM name>`, `workdir` from the VM row, `claude_dir` from `CLAUDE_DIR` and `ssh_pub_key` as `/ssh/id_rsa.pub`. The run SHALL not check the host key of the VM and SHALL not warn about the discovered Python interpreter.
+
+#### Scenario: Command for a VM
+- **GIVEN** `DATA_DIR` is `/home/themylogin/Dev/.vm-herd/vm-herd`, `HOST_IP` is `192.168.0.3`, `CLAUDE_DIR` is `/home/themylogin/Dev/.claude`
+- **AND** the VM `box` of `truenas` has `ip` `192.168.0.42` and `workdir` `/root/work`
+- **WHEN** a run starts for `box`
+- **THEN** `ansible-playbook` runs with inventory `192.168.0.42,`, user `root`, private key `/ssh/id_rsa`, and the variables `host_ip=192.168.0.3`, `workdir_src=/home/themylogin/Dev/.vm-herd/vm-herd/workdir/truenas/box`, `workdir=/root/work`, `claude_dir=/home/themylogin/Dev/.claude`, `ssh_pub_key=/ssh/id_rsa.pub`
+
+#### Scenario: New host key
+- **GIVEN** a VM at `192.168.0.42` was replaced and has a new host key
+- **WHEN** a run starts against `192.168.0.42`
+- **THEN** the run connects without a host key error
+
+### Requirement: Playbook content
+The playbook SHALL put two NFS mounts into `/etc/fstab` and mount them: `<host_ip>:<workdir_src>` on `<workdir>` and `<host_ip>:<claude_dir>` on `/root/.claude`. Both SHALL use NFS version 3 with `local_lock=all`, SHALL not block the boot, and SHALL be systemd automounts, so the VM mounts them on first access and tries again on later access when the workstation does not answer.
+
+#### Scenario: Mounts after a run
+- **GIVEN** a run with `host_ip=192.168.0.3`, `workdir_src=/srv/vm-herd/workdir/truenas/box`, `workdir=/root/work` and `claude_dir=/home/themylogin/Dev/.claude`
+- **WHEN** the run ends with success
+- **THEN** `/root/work` on the VM shows the content of `/srv/vm-herd/workdir/truenas/box` on the workstation
+- **AND** `/root/.claude` on the VM shows the content of `/home/themylogin/Dev/.claude`
+- **AND** `/etc/fstab` holds one line per mount with `nfs`, `vers=3`, `local_lock=all`, `_netdev`, `nofail` and `x-systemd.automount`
+
+#### Scenario: Workstation down at boot
+- **GIVEN** a provisioned VM boots while the workstation does not answer
+- **WHEN** the workstation answers and a process reads `/root/work`
+- **THEN** the VM mounts the work directory and the process sees its content
+
+#### Scenario: Second run changes nothing
+- **GIVEN** a run ended with success
+- **WHEN** the same run executes again
+- **THEN** it ends with success and reports no changed task
+
+### Requirement: Provision state
+A VM SHALL have a provision state of `null`, `running`, `failed` or `done`. The state SHALL be `null` until the first run starts. A run SHALL set it to `running` at start, to `done` when the playbook exits with 0, and to `failed` when the playbook exits with another code or cannot start. The state SHALL live in the database and survive a backend restart.
+
+#### Scenario: Success
+- **GIVEN** a run for `box` is `running`
+- **WHEN** the playbook exits with 0
+- **THEN** the provision state of `box` is `done`
+
+#### Scenario: Failure
+- **GIVEN** a run for `box` is `running`
+- **WHEN** the playbook exits with 2
+- **THEN** the provision state of `box` is `failed`
+
+#### Scenario: Restart keeps the state
+- **GIVEN** the provision state of `box` is `done`
+- **WHEN** the backend restarts
+- **THEN** the provision state of `box` is `done`
+
+### Requirement: Interrupted run
+On start, the backend SHALL set every VM with the provision state `running` to `failed` and SHALL add the line `vm-herd stopped during this run` to its output.
+
+#### Scenario: Backend restarts during a run
+- **GIVEN** the provision state of `box` is `running` and the backend stops
+- **WHEN** the backend starts
+- **THEN** the provision state of `box` is `failed`
+- **AND** the output of `box` ends with `vm-herd stopped during this run`
+
+### Requirement: Provision output
+The backend SHALL keep the combined standard output and standard error of the last run of a VM in the database. A new run SHALL empty the stored output before the playbook starts. The backend SHALL append output as it arrives, so a reader sees it while the run is active.
+
+#### Scenario: Output grows during the run
+- **GIVEN** a run for `box` is active and the playbook has printed `PLAY [all]`
+- **WHEN** a client reads the output of `box`
+- **THEN** the output contains `PLAY [all]`
+
+#### Scenario: New run empties the output
+- **GIVEN** the stored output of `box` holds the text of a failed run
+- **WHEN** a new run starts for `box`
+- **THEN** the stored output of `box` is empty before the first line of the new run arrives
+
+#### Scenario: Output survives a restart
+- **GIVEN** a run for `box` ended and its output holds `PLAY RECAP`
+- **WHEN** the backend restarts
+- **THEN** the output of `box` holds `PLAY RECAP`

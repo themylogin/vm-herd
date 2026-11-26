@@ -1,6 +1,7 @@
 from collections.abc import Iterator
 import json
 import re
+import time
 from typing import Any
 
 import httpx2
@@ -502,3 +503,134 @@ def test_refresh_error_shows_an_alert(page: Page) -> None:
     assert alert.value.message == "Connection refused"
     alert.value.accept()
     expect(vm_tabs(page).first.get_by_label("Idle")).to_be_visible()
+
+
+def menu(page: Page) -> Locator:
+    return page.get_by_role("menu")
+
+
+def wait_for_vm_ip_request(name: str) -> None:
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        if {"name": name} in [r["params"] for r in vm_daemon_requests() if r["method"] == "vm_ip"]:
+            return
+        time.sleep(0.5)
+    raise AssertionError(f"no vm_ip request for {name}")
+
+
+def test_menu_of_a_known_vm_starts_with_its_ip(page: Page) -> None:
+    open_page(page)
+
+    vm_tabs(page).first.click(button="right")
+
+    expect(menu(page).get_by_text("172.30.0.11")).to_be_visible()
+    expect(menu(page).get_by_label("Resolving")).to_have_count(0)
+
+
+def test_started_vm_waits_for_its_ip_and_then_shows_it(page: Page) -> None:
+    ensure_vm(4, "ip-box")
+    open_page(page)
+    organization_tabs(page).nth(3).click()
+    tab = vm_tabs(page).filter(has_text="ip-box")
+    tab.click(button="right")
+    expect(menu(page).get_by_text("Unknown IP")).to_be_visible()
+    page.keyboard.press("Escape")
+
+    choose_menu_item(tab, page, "Start")
+    expect(tab.get_by_label("Idle")).to_be_visible()
+    tab.click(button="right")
+
+    expect(menu(page).get_by_text("Waiting for IP")).to_be_visible()
+    expect(menu(page).get_by_label("Resolving")).to_be_visible()
+    wait_for_vm_ip_request("four-ip-box")
+
+    set_vm_daemon(ips={"four-ip-box": "172.30.0.13"})
+
+    expect(menu(page).get_by_text("172.30.0.13")).to_be_visible(timeout=10000)
+    expect(menu(page).get_by_label("Resolving")).to_have_count(0)
+    page.keyboard.press("Escape")
+    tab.click()
+    expect(page.locator("iframe:visible")).to_have_attribute("src", "http://172.30.0.13:3080/workspace")
+
+
+def provision_item(page: Page) -> Locator:
+    return menu(page).get_by_role("menuitem", name=re.compile("Provision"))
+
+
+def terminal(page: Page) -> Locator:
+    return page.get_by_role("dialog").locator("pre")
+
+
+def start_and_resolve(page: Page, name: str, ip: str) -> Locator:
+    ensure_vm(4, name)
+    open_page(page)
+    organization_tabs(page).nth(3).click()
+    tab = vm_tabs(page).filter(has_text=name)
+    choose_menu_item(tab, page, "Start")
+    wait_for_vm_ip_request(f"four-{name}")
+    set_vm_daemon(ips={f"four-{name}": ip})
+    tab.click(button="right")
+    expect(menu(page).get_by_text(ip)).to_be_visible(timeout=10000)
+    return tab
+
+
+def test_first_ip_provisions_the_vm_and_the_dialog_shows_the_output(page: Page) -> None:
+    start_and_resolve(page, "prov-box", "172.30.0.13")
+
+    running = provision_item(page).filter(has=page.get_by_label("Provisioning"))
+    expect(running).to_have_text("Provisioning")
+    expect(provision_item(page)).to_have_text("Provisioned", timeout=20000)
+    expect(menu(page).get_by_label("Done")).to_have_class(re.compile("text-green-600"))
+
+    provision_item(page).click()
+
+    dialog = page.get_by_role("dialog")
+    expect(dialog.get_by_role("heading")).to_have_text("Provisioned")
+    expect(terminal(page)).to_contain_text(
+        "Provisioning 172.30.0.13: 172.30.0.1:/data/workdir/four/prov-box on /root/work, "
+        "172.30.0.1:/dev/claude on /root/.claude, key /ssh/id_rsa.pub"
+    )
+    expect(terminal(page)).to_contain_text("PLAY RECAP")
+    expect(dialog.get_by_role("button", name="Provision again")).to_be_visible()
+
+    dialog.get_by_role("button", name="Close").click()
+
+    expect(dialog).to_have_count(0)
+
+
+def test_failed_provision_runs_again_from_the_dialog_and_reaches_another_browser(page: Page, browser: Browser) -> None:
+    start_and_resolve(page, "fail-box", "172.30.0.99")
+    expect(provision_item(page)).to_have_text("Provision failed", timeout=20000)
+    expect(menu(page).get_by_label("Failed")).to_have_class(re.compile("text-red-600"))
+    other = browser.new_context().new_page()
+    other.goto("http://frontend/")
+    organization_tabs(other).nth(3).click()
+    vm_tabs(other).filter(has_text="fail-box").click(button="right")
+    expect(provision_item(other)).to_have_text("Provision failed")
+
+    provision_item(page).click()
+    dialog = page.get_by_role("dialog")
+    expect(dialog.get_by_role("heading")).to_have_text("Provision failed")
+    expect(terminal(page)).to_contain_text("boom")
+    dialog.get_by_role("button", name="Provision again").click()
+
+    expect(dialog.get_by_role("heading")).to_have_text("Provisioning")
+    expect(dialog.get_by_role("button", name="Provision again")).to_have_count(0)
+    expect(dialog.get_by_role("button", name="Close")).to_be_visible()
+    expect(provision_item(other)).to_have_text("Provisioning")
+    expect(dialog.get_by_role("heading")).to_have_text("Provision failed", timeout=20000)
+    expect(provision_item(other)).to_have_text("Provision failed")
+    expect(dialog.get_by_role("button", name="Provision again")).to_be_visible()
+    text = terminal(page).inner_text()
+    assert text.count("PLAY RECAP") == 1
+    assert "boom" in text
+    other.close()
+
+
+def test_vm_that_was_never_provisioned_has_no_provision_item(page: Page) -> None:
+    open_page(page)
+
+    vm_tabs(page).first.click(button="right")
+
+    expect(menu(page).get_by_text("172.30.0.11")).to_be_visible()
+    expect(provision_item(page)).to_have_count(0)

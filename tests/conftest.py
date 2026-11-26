@@ -4,9 +4,14 @@ import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
+from vm_herd.context import AnsibleConfig
 from vm_herd.models import Organization, Vm
 from vm_herd.vm_herd_fs import MountJson, MountType, VmHerdFs
 from vm_herd.vm_herd_vm import DaemonTemplateJson, MachineJson, VmHerdVm
+
+ANSIBLE = AnsibleConfig(
+    "tests/ansible/playbook.yml", "/ssh/id_rsa", "/ssh/id_rsa.pub", "192.168.0.3", "/home/themylogin/Dev/.claude"
+)
 
 
 @pytest.fixture
@@ -32,7 +37,10 @@ def add_organization(database_path: str, name: str, title: str, order: int, type
 
 def add_vms(database_path: str, organization_id: int, *ips: str) -> None:
     with Session(create_engine(f"sqlite:///{database_path}")) as session:
-        session.add_all(Vm(organization_id=organization_id, name=ip, ip=ip, title=ip) for ip in ips)
+        session.add_all(
+            Vm(organization_id=organization_id, name=ip, ip=ip, title=ip, workdir="/root/work", provision_output="")
+            for ip in ips
+        )
         session.commit()
 
 
@@ -59,6 +67,7 @@ class FakeVmHerdVm(VmHerdVm):
         self.machines: list[MachineJson] = []
         self.error: Exception | None = None
         self.create_error: Exception | None = None
+        self.ips: dict[str, str | None] = {}
         self.calls: list[tuple[str, dict[str, object]]] = []
 
     async def list_templates(self) -> list[DaemonTemplateJson]:
@@ -114,3 +123,9 @@ class FakeVmHerdVm(VmHerdVm):
         self.calls.append(("stop_vm", {"name": name}))
         if self.error is not None:
             raise self.error
+
+    async def vm_ip(self, name: str) -> str | None:
+        self.calls.append(("vm_ip", {"name": name}))
+        if self.error is not None:
+            raise self.error
+        return self.ips.get(name)

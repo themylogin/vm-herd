@@ -1,4 +1,4 @@
-from sqlalchemy import ForeignKey, UniqueConstraint
+from sqlalchemy import ForeignKey, Text, UniqueConstraint
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -27,3 +27,6 @@ class Vm(Base):
     name: Mapped[str]
     ip: Mapped[str | None]
     title: Mapped[str]
+    workdir: Mapped[str]
+    provision_state: Mapped[str | None]
+    provision_output: Mapped[str] = mapped_column(Text)

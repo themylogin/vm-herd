@@ -4,20 +4,30 @@ One page with a tab for each organization and, below it, a tab for each VM of th
 
 The `+` button at the right end of the VM tabs adds a VM. It asks for a name, a template, the CPUs, the memory in GB, the number of disks and the disk size in GB. While vm-herd-vm copies the disks, the form is locked and a spinner replaces "Create". In a `cattle` organization the name is prefilled, in the style of Docker container names. The templates are the [vm-herd-vm](../vm-herd-vm) templates whose name matches the organization `template` glob. The chosen template fills the four size fields. The VM gets the work directory `DATA_DIR/workdir/<organization>/<name>`, then vm-herd-vm creates the machine `<organization>-<name>` from the template. A name that another VM of the organization has creates nothing. When vm-herd-vm fails, the VM is removed again and the dialog shows the error.
 
-A VM whose machine is not running shows a grey "Stopped" icon instead of the spinner or checkmark, and vm-herd does not poll codeg on it. Right-click a stopped VM tab and choose "Start"; right-click a running one and choose "Stop". The tab shows a red spinner until vm-herd-vm answers. vm-herd keeps the states in memory: it reads them from vm-herd-vm on start, and the "Refresh" button at the right end of the organization tabs reads them again. A VM with no machine of that name at vm-herd-vm counts as stopped.
+A VM whose machine is not running shows a grey "Stopped" icon instead of the spinner or checkmark, and vm-herd does not poll codeg on it. Right-click a stopped VM tab and choose "Start"; right-click a running one and choose "Stop". The tab shows a red spinner until vm-herd-vm answers. After a start, vm-herd asks vm-herd-vm for the IP of the machine every 5 seconds until it has one, and stores it. The first line of the right-click menu shows the IP: a spinner with "Waiting for IP" or with the old IP while vm-herd asks, the IP alone once it is known, or "Unknown IP" when the VM has none. A VM that already runs when vm-herd starts is not asked. vm-herd keeps the states in memory: it reads them from vm-herd-vm on start, and the "Refresh" button at the right end of the organization tabs reads them again. A VM with no machine of that name at vm-herd-vm counts as stopped.
 
 vm-herd shows work directories on the workstation through [vm-herd-fs](../vm-herd-fs). A VM of a `pet` organization is mounted right after its creation at the organization `dst` with `%s` replaced by the name. A VM of a `cattle` organization is mounted on request: right-click its tab and choose "Mount". The mounted VM of a cattle organization shows a storage icon after the spinner or checkmark. The backend reads the mounted VMs from the daemon on start.
 
+When a started VM gets its IP and was never provisioned, vm-herd provisions it. It runs the Ansible playbook in `ansible/` against the VM as `root` with the SSH key from `.env`. The playbook puts two NFS mounts into `/etc/fstab` of the VM: the work directory of the VM at the template `workdir`, and `CLAUDE_DIR` at `/root/.claude`. systemd mounts them on first access, so a workstation that is down at boot delays the mount and does not block the boot. While the run is active, the right-click menu of the VM shows a spinner with "Provisioning". Afterwards it shows a green checkmark with "Provisioned" or a red cross with "Provision failed". Click the item to see the output of the run in a dialog. The dialog has a "Close" button and a "Provision again" button that runs the playbook once more. vm-herd stores the state and the output of the last run in the database. A VM that was never provisioned has no item. A later start of a provisioned VM does not run the playbook again.
+
 ## Run
 
-Put the codeg secret, the data directory, the vm-herd-fs address and the vm-herd-vm address in `.env`:
+Put these settings in `.env`:
 
 ```
 CODEG_BEARER=secret
 DATA_DIR=/home/themylogin/Dev/.vm-herd
 VM_HERD_FS_URL=http://192.168.0.10:8742
 VM_HERD_VM_URL=http://host.docker.internal:8743
+UID=1000
+GID=1000
+SSH_KEY=/home/themylogin/.ssh/id_rsa
+SSH_PUB_KEY=/home/themylogin/.ssh/id_rsa.pub
+HOST_IP=192.168.0.3
+CLAUDE_DIR=/home/themylogin/Dev/.claude
 ```
+
+`UID` and `GID` are the user and group that the backend, the migration and the seed run as. Files under `DATA_DIR` get this owner, so use your own ids. Run `sudo chown -R <UID>:<GID> <DATA_DIR>` once when earlier runs created files as root. `SSH_KEY` and `SSH_PUB_KEY` are the key pair that opens `root` on the VMs. Compose mounts both files read-only into the backend. `HOST_IP` is the address of this machine as the VMs see it. `CLAUDE_DIR` is an absolute path on this machine; the VMs mount it at `/root/.claude`. Export `DATA_DIR` and `CLAUDE_DIR` over NFS to the VM network yourself; vm-herd does not do that.
 
 `DATA_DIR` is an absolute path. It must be the same path on this machine and on the host of vm-herd-fs, because the backend sends `DATA_DIR/workdir/<organization>/<name>` to the daemon as the directory to mount. The backend does not start with a relative `DATA_DIR`. The data directory holds the database `vm-herd.db`, `config.yaml` and the directory `workdir`. git ignores `./data`. Write `config.yaml` before the first start:
 

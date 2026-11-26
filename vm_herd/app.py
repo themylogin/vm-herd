@@ -8,7 +8,8 @@ from starlette.applications import Starlette
 from starlette.routing import WebSocketRoute
 from starlette.websockets import WebSocket
 
-from vm_herd import activity, api, machines, mounts
+from vm_herd import activity, api, ips, machines, mounts, provision
+from vm_herd.context import AnsibleConfig, Context
 from vm_herd.vm_herd_fs import VmHerdFs
 from vm_herd.vm_herd_vm import VmHerdVm
 
@@ -20,18 +21,24 @@ def create_app(
     fs: VmHerdFs,
     vm: VmHerdVm,
     fetch_statuses: activity.FetchStatuses,
+    ansible: AnsibleConfig,
 ) -> Starlette:
     engine = create_async_engine(f"sqlite+aiosqlite:///{database_path}")
-    context = api.Context(async_sessionmaker(engine, expire_on_commit=False), data_dir, workdir, fs, vm)
+    context = Context(async_sessionmaker(engine, expire_on_commit=False), data_dir, workdir, fs, vm, ansible)
 
     @asynccontextmanager
     async def lifespan(app: Starlette) -> AsyncIterator[None]:
+        await provision.fail_interrupted(context)
         await mounts.load_mounted(context)
         await machines.load_running(context)
         async with asyncio.TaskGroup() as tasks:
             poller = tasks.create_task(activity.run(context, fetch_statuses))
+            resolver = tasks.create_task(ips.run(context))
             yield
             poller.cancel()
+            resolver.cancel()
+            for task in list(context.provisions.values()):
+                task.cancel()
         await engine.dispose()
 
     async def rpc(websocket: WebSocket) -> None:
@@ -51,6 +58,8 @@ def create_app(
                         "start_vm": api.start_vm,
                         "stop_vm": api.stop_vm,
                         "refresh_vms": api.refresh_vms,
+                        "provision_vm": api.provision_vm,
+                        "provision_output": api.provision_output,
                     },
                     context=context,
                 )

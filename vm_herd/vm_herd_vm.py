@@ -57,3 +57,7 @@ class VmHerdVm(JsonRpcClient):
 
     async def stop_vm(self, name: str) -> None:
         await self.call("stop_vm", {"name": name})
+
+    async def vm_ip(self, name: str) -> str | None:
+        ip: str | None = await self.call("vm_ip", {"name": name})
+        return ip

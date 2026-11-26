@@ -1,23 +1,30 @@
+x-runtime: &runtime
+  context: .
+  target: runtime
+  args:
+    UID: ${UID:?}
+    GID: ${GID:?}
+
 services:
   migrate:
-    build:
-      context: .
-      target: runtime
+    build: *runtime
     command: ["alembic", "upgrade", "head"]
     volumes:
       - ${DATA_DIR:?}:/data
 
   backend:
-    build:
-      context: .
-      target: runtime
+    build: *runtime
     environment:
       CODEG_BEARER: ${CODEG_BEARER:?}
       DATA_DIR: ${DATA_DIR:?}
       VM_HERD_FS_URL: ${VM_HERD_FS_URL:?}
       VM_HERD_VM_URL: ${VM_HERD_VM_URL:?}
+      HOST_IP: ${HOST_IP:?}
+      CLAUDE_DIR: ${CLAUDE_DIR:?}
     volumes:
       - ${DATA_DIR:?}:/data
+      - ${SSH_KEY:?}:/ssh/id_rsa:ro
+      - ${SSH_PUB_KEY:?}:/ssh/id_rsa.pub:ro
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -31,9 +38,7 @@ services:
 
   seed:
     profiles: [dev]
-    build:
-      context: .
-      target: runtime
+    build: *runtime
     command: ["python", "-m", "vm_herd.seed", "truenas=192.168.0.254", "personal=192.168.0.198"]
     volumes:
       - ${DATA_DIR:?}:/data

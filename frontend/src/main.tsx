@@ -1,8 +1,14 @@
-import { CircleCheck, HardDrive, LoaderCircle, Plus, Power, RefreshCw } from "lucide-react"
-import { FormEvent, useState, useSyncExternalStore } from "react"
+import { CircleCheck, CircleX, HardDrive, LoaderCircle, Plus, Power, RefreshCw } from "lucide-react"
+import { FormEvent, useEffect, useRef, useState, useSyncExternalStore } from "react"
 import { createRoot } from "react-dom/client"
 
-import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "@/components/ui/context-menu"
+import {
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuLabel,
+  ContextMenuTrigger,
+} from "@/components/ui/context-menu"
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
@@ -12,6 +18,7 @@ import { randomName } from "./names"
 import { connect } from "./rpc"
 
 type Organization = { id: number; name: string; title: string; type: "cattle" | "pet"; template: string }
+type Provision = "running" | "failed" | "done"
 type Vm = {
   id: number
   organization_id: number
@@ -21,35 +28,51 @@ type Vm = {
   busy: boolean
   mounted: boolean
   running: boolean
+  ip_pending: boolean
+  provision: Provision | null
 }
 type Template = { name: string; cpus: number; memory: number; disks: number; disk_size: number }
+type Terminal = { id: number | null; text: string }
 
-let vms: Vm[] = []
-const subscribers = new Set<() => void>()
-
-function setVms(next: Vm[]) {
-  vms = next
-  subscribers.forEach((notify) => notify())
+function store<T>(initial: T) {
+  let value = initial
+  const subscribers = new Set<() => void>()
+  return {
+    get: () => value,
+    set(next: T) {
+      value = next
+      subscribers.forEach((notify) => notify())
+    },
+    subscribe(notify: () => void) {
+      subscribers.add(notify)
+      return () => subscribers.delete(notify)
+    },
+  }
 }
 
-function subscribe(notify: () => void) {
-  subscribers.add(notify)
-  return () => subscribers.delete(notify)
-}
+const vms = store<Vm[]>([])
+const terminal = store<Terminal>({ id: null, text: "" })
 
 const url = new URL("/rpc", location.href)
 url.protocol = url.protocol.replace("http", "ws")
 const rpc = await connect(url.href, (method, params) => {
   if (method === "vm_updated") {
     const updated = params as Vm
-    setVms(vms.map((vm) => (vm.id === updated.id ? updated : vm)))
+    vms.set(vms.get().map((vm) => (vm.id === updated.id ? updated : vm)))
   }
   if (method === "vm_created") {
-    setVms([...vms, params as Vm])
+    vms.set([...vms.get(), params as Vm])
+  }
+  if (method === "provision_output") {
+    const output = params as { id: number; text: string }
+    const current = terminal.get()
+    if (output.id === current.id) {
+      terminal.set({ id: current.id, text: current.text + output.text })
+    }
   }
 })
 const organizations = (await rpc.call("list_organizations")) as Organization[]
-setVms((await rpc.call("list_vms")) as Vm[])
+vms.set((await rpc.call("list_vms")) as Vm[])
 
 const tab =
   "h-full flex-none rounded-t-lg rounded-b-none px-3 focus-visible:border-transparent focus-visible:ring-0 focus-visible:outline-none"
@@ -67,12 +90,36 @@ function Indicator({ busy, running, pending }: { busy: boolean; running: boolean
   return <CircleCheck aria-label="Idle" className="text-green-600" />
 }
 
+function provisionLabel(state: Provision | null) {
+  if (state === "running") {
+    return "Provisioning"
+  }
+  if (state === "failed") {
+    return "Provision failed"
+  }
+  if (state === "done") {
+    return "Provisioned"
+  }
+  return ""
+}
+
+function ProvisionIcon({ state }: { state: Provision }) {
+  if (state === "running") {
+    return <LoaderCircle aria-label="Provisioning" className="size-4 animate-spin" />
+  }
+  if (state === "failed") {
+    return <CircleX aria-label="Failed" className="size-4 text-red-600" />
+  }
+  return <CircleCheck aria-label="Done" className="size-4 text-green-600" />
+}
+
 function firstVm(organizationId: string) {
-  return String(vms.find((vm) => String(vm.organization_id) === organizationId)?.id)
+  return String(vms.get().find((vm) => String(vm.organization_id) === organizationId)?.id)
 }
 
 function App() {
-  const list = useSyncExternalStore(subscribe, () => vms)
+  const list = useSyncExternalStore(vms.subscribe, vms.get)
+  const output = useSyncExternalStore(terminal.subscribe, terminal.get)
   const [organizationId, setOrganizationId] = useState(String(organizations[0]?.id))
   const [currentVms, setCurrentVms] = useState<Record<string, string>>({})
   const [visited, setVisited] = useState([firstVm(organizationId)])
@@ -83,11 +130,27 @@ function App() {
   const [templates, setTemplates] = useState<Template[]>([])
   const [template, setTemplate] = useState<string>()
   const [error, setError] = useState<string>()
+  const [provisioning, setProvisioning] = useState<number>()
+  const screen = useRef<HTMLPreElement>(null)
   const current = currentVms[organizationId] ?? firstVm(organizationId)
   const organization = organizations.find((organization) => String(organization.id) === organizationId)
   const cattle = organization?.type === "cattle"
   const chosen = templates.find((item) => item.name === template)
   const ownVms = list.filter((vm) => String(vm.organization_id) === organizationId)
+  const provisioned = list.find((vm) => vm.id === provisioning)
+  const provisionState = provisioned?.provision ?? null
+
+  useEffect(() => {
+    if (provisioning !== undefined && provisionState !== "running") {
+      loadOutput(provisioning)
+    }
+  }, [provisioning, provisionState])
+
+  useEffect(() => {
+    if (screen.current) {
+      screen.current.scrollTop = screen.current.scrollHeight
+    }
+  }, [output.text])
 
   function visit(vmId: string) {
     setVisited((ids) => [...new Set([...ids, vmId])])
@@ -173,6 +236,21 @@ function App() {
     setPending((ids) => ids.filter((pendingId) => pendingId !== id))
   }
 
+  function loadOutput(id: number) {
+    rpc.call("provision_output", { id }).then((result) => terminal.set({ id, text: result as string }))
+  }
+
+  function openProvision(id: number) {
+    terminal.set({ id, text: "" })
+    setProvisioning(id)
+    loadOutput(id)
+  }
+
+  function provision(id: number) {
+    terminal.set({ id, text: "" })
+    act("provision_vm", { id })
+  }
+
   return (
     <div className="flex h-screen flex-col">
       <Tabs value={organizationId} onValueChange={selectOrganization} className="gap-0">
@@ -228,6 +306,16 @@ function App() {
                   </TabsTrigger>
                 </ContextMenuTrigger>
                 <ContextMenuContent>
+                  <ContextMenuLabel className="flex items-center gap-2">
+                    {vm.ip_pending && <LoaderCircle aria-label="Resolving" className="size-4 animate-spin" />}
+                    {vm.ip ?? (vm.ip_pending ? "Waiting for IP" : "Unknown IP")}
+                  </ContextMenuLabel>
+                  {vm.provision !== null && (
+                    <ContextMenuItem onSelect={() => openProvision(vm.id)}>
+                      <ProvisionIcon state={vm.provision} />
+                      {provisionLabel(vm.provision)}
+                    </ContextMenuItem>
+                  )}
                   <ContextMenuItem onSelect={() => setRenaming(vm.id)}>Rename</ContextMenuItem>
                   {cattle && <ContextMenuItem onSelect={() => act("mount_vm", { id: vm.id })}>Mount</ContextMenuItem>}
                   {vm.running ? (
@@ -316,6 +404,35 @@ function App() {
               </button>
             )}
           </form>
+        </DialogContent>
+      </Dialog>
+      <Dialog open={provisioning !== undefined} onOpenChange={(open) => !open && setProvisioning(undefined)}>
+        <DialogContent aria-describedby={undefined} className="sm:max-w-3xl">
+          <DialogTitle>{provisionLabel(provisionState)}</DialogTitle>
+          <pre
+            ref={screen}
+            className="h-96 overflow-y-auto rounded-md bg-neutral-900 p-3 font-mono text-xs whitespace-pre-wrap text-neutral-100"
+          >
+            {output.text}
+          </pre>
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setProvisioning(undefined)}
+              className="rounded-4xl bg-secondary px-4 py-2 text-sm font-medium text-secondary-foreground hover:bg-secondary/80"
+            >
+              Close
+            </button>
+            {provisionState !== "running" && provisioning !== undefined && (
+              <button
+                type="button"
+                onClick={() => provision(provisioning)}
+                className="rounded-4xl bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:bg-primary/90"
+              >
+                Provision again
+              </button>
+            )}
+          </div>
         </DialogContent>
       </Dialog>
     </div>

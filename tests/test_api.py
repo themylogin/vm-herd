@@ -3,12 +3,15 @@ from pathlib import Path
 
 import httpx2
 import pytest
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import Session
 from starlette.testclient import TestClient
 
-from tests.conftest import FakeVmHerdFs, FakeVmHerdVm, add_organization, add_vms
+from tests.conftest import ANSIBLE, FakeVmHerdFs, FakeVmHerdVm, add_organization, add_vms
 from vm_herd.app import create_app
 from vm_herd.codeg import ConversationStatus
 from vm_herd.jsonrpc import JsonRpcError
+from vm_herd.models import Vm
 
 TRUENAS = ("truenas", "TrueNAS", 0, "cattle", "TrueNAS-*", "/home/themylogin/Dev/truenas")
 PERSONAL = ("personal", "Personal", 1, "pet", "Ubuntu-CLI", "/home/themylogin/Dev/%s")
@@ -32,7 +35,7 @@ def client(
         return statuses.get(ip, [])
 
     workdir = f"{Path(database_path).parent}/workdir"
-    return TestClient(create_app(database_path, "/srv/vm-herd", workdir, fs, vm, fetch_statuses))
+    return TestClient(create_app(database_path, "/srv/vm-herd", workdir, fs, vm, fetch_statuses, ANSIBLE))
 
 
 def running(*machines: str) -> FakeVmHerdVm:
@@ -46,11 +49,14 @@ def with_templates() -> FakeVmHerdVm:
     vm.templates = [
         {
             "name": "TrueNAS-25.04",
-            "template": {"vm": TRUENAS_VM | {"cpus": 2, "memory": 4096, "disks": 2, "disk_size": 8}},
+            "template": {
+                "workdir": "/root/work",
+                "vm": TRUENAS_VM | {"cpus": 2, "memory": 4096, "disks": 2, "disk_size": 8},
+            },
         },
         {"name": "TrueNAS-25.10", "template": {"workdir": "/root/work", "vm": TRUENAS_VM}},
-        {"name": "Ubuntu-CLI", "template": {"vm": TRUENAS_VM | {"cpus": 2}}},
-        {"name": "Other", "template": {"vm": TRUENAS_VM}},
+        {"name": "Ubuntu-CLI", "template": {"workdir": "/srv/work", "vm": TRUENAS_VM | {"cpus": 2}}},
+        {"name": "Other", "template": {"workdir": "/root/work", "vm": TRUENAS_VM}},
     ]
     return vm
 
@@ -84,6 +90,8 @@ def test_list_vms_returns_rows_in_id_order_with_busy_and_mounted_state(database_
                         "busy": True,
                         "mounted": True,
                         "running": True,
+                        "ip_pending": False,
+                        "provision": None,
                     },
                     {
                         "id": 2,
@@ -94,6 +102,8 @@ def test_list_vms_returns_rows_in_id_order_with_busy_and_mounted_state(database_
                         "busy": False,
                         "mounted": False,
                         "running": False,
+                        "ip_pending": False,
+                        "provision": None,
                     },
                 ],
                 "id": 1,
@@ -118,6 +128,8 @@ def test_rename_stores_title_and_notifies_every_client(database_path: str) -> No
                     "busy": False,
                     "mounted": False,
                     "running": False,
+                    "ip_pending": False,
+                    "provision": None,
                 },
             }
             assert renamer.receive_json() == notification
@@ -163,6 +175,8 @@ def test_busy_change_reaches_every_client(database_path: str) -> None:
                     "busy": True,
                     "mounted": False,
                     "running": True,
+                    "ip_pending": False,
+                    "provision": None,
                 },
             }
             assert first.receive_json() == notification
@@ -193,6 +207,8 @@ def test_create_cattle_vm_returns_the_item_notifies_every_client_and_sends_no_mo
         "busy": False,
         "mounted": False,
         "running": False,
+        "ip_pending": False,
+        "provision": None,
     }
     with client(database_path, {}, fs, with_templates()) as test_client:
         with test_client.websocket_connect("/rpc") as creator, test_client.websocket_connect("/rpc") as watcher:
@@ -317,6 +333,8 @@ def test_create_pet_vm_mounts_its_directory_at_dst_with_the_name(database_path: 
             assert socket.receive_json()["result"]["name"] == "workstation"
 
     assert fs.calls == [("pet", "/srv/vm-herd/workdir/personal/workstation", "/home/themylogin/Dev/workstation")]
+    with Session(create_engine(f"sqlite:///{database_path}")) as session:
+        assert session.scalar(select(Vm.workdir)) == "/srv/work"
 
 
 def test_failed_pet_mount_keeps_the_vm_and_reports_the_daemon_error(database_path: str) -> None:
@@ -476,9 +494,14 @@ def test_start_marks_the_vm_running_and_notifies_every_client(database_path: str
             assert starter.receive_json() == {"jsonrpc": "2.0", "result": None, "id": 1}
             assert watcher.receive_json() == notification
             starter.send_json({"jsonrpc": "2.0", "method": "list_vms", "id": 2})
-            assert starter.receive_json()["result"][0]["running"] is True
+            item = starter.receive_json()["result"][0]
 
-    assert (notification["method"], notification["params"]["running"]) == ("vm_updated", True)
+    assert (item["running"], item["ip_pending"]) == (True, True)
+    assert (notification["method"], notification["params"]["running"], notification["params"]["ip_pending"]) == (
+        "vm_updated",
+        True,
+        True,
+    )
     assert vm.calls == [("start_vm", {"name": "truenas-192.168.0.254"})]
 
 
@@ -495,7 +518,9 @@ def test_failed_start_reports_the_daemon_error_and_keeps_the_vm_stopped(database
                 "message": "name: unknown machine 'truenas-192.168.0.254'",
             }
             socket.send_json({"jsonrpc": "2.0", "method": "list_vms", "id": 2})
-            assert socket.receive_json()["result"][0]["running"] is False
+            item = socket.receive_json()["result"][0]
+
+    assert (item["running"], item["ip_pending"]) == (False, False)
 
 
 def test_stop_marks_the_vm_stopped_and_not_busy(database_path: str) -> None:
@@ -506,6 +531,9 @@ def test_stop_marks_the_vm_stopped_and_not_busy(database_path: str) -> None:
     with client(database_path, statuses, FakeVmHerdFs(), vm) as test_client:
         with test_client.websocket_connect("/rpc") as socket:
             assert socket.receive_json()["params"]["busy"] is True
+            call(socket, "start_vm", {"id": 1}, id=3)
+            assert socket.receive_json()["params"]["ip_pending"] is True
+            socket.receive_json()
             call(socket, "stop_vm", {"id": 1})
             notification = socket.receive_json()
             assert socket.receive_json() == {"jsonrpc": "2.0", "result": None, "id": 1}
@@ -513,8 +541,8 @@ def test_stop_marks_the_vm_stopped_and_not_busy(database_path: str) -> None:
             item = socket.receive_json()["result"][0]
 
     assert (notification["params"]["running"], notification["params"]["busy"]) == (False, False)
-    assert (item["running"], item["busy"]) == (False, False)
-    assert vm.calls == [("stop_vm", {"name": "truenas-192.168.0.254"})]
+    assert (item["running"], item["busy"], item["ip_pending"]) == (False, False, False)
+    assert vm.calls == [("start_vm", {"name": "truenas-192.168.0.254"}), ("stop_vm", {"name": "truenas-192.168.0.254"})]
 
 
 def test_failed_stop_keeps_the_vm_running(database_path: str) -> None:
@@ -542,13 +570,16 @@ def test_start_or_stop_of_unknown_vm_is_invalid_params(database_path: str) -> No
     assert vm.calls == []
 
 
-def test_refresh_notifies_changed_vms_only(database_path: str) -> None:
+def test_refresh_notifies_changed_vms_only_and_clears_their_pending_ip(database_path: str) -> None:
     add_organization(database_path, *TRUENAS)
     add_vms(database_path, 1, "192.168.0.254", "192.168.0.253")
-    vm = running("truenas-192.168.0.254", "truenas-192.168.0.253")
+    vm = running("truenas-192.168.0.254")
     with client(database_path, {}, FakeVmHerdFs(), vm) as test_client:
-        vm.machines[1] = {"name": "truenas-192.168.0.253", "state": "poweroff"}
         with test_client.websocket_connect("/rpc") as refresher, test_client.websocket_connect("/rpc") as watcher:
+            call(refresher, "start_vm", {"id": 2}, id=3)
+            assert [refresher.receive_json()["params"]["ip_pending"], "id" in refresher.receive_json()] == [True, True]
+            assert watcher.receive_json()["params"]["ip_pending"] is True
+            vm.machines.append({"name": "truenas-192.168.0.253", "state": "poweroff"})
             call(refresher, "refresh_vms", {})
             notification = refresher.receive_json()
             assert refresher.receive_json() == {"jsonrpc": "2.0", "result": None, "id": 1}
@@ -556,7 +587,11 @@ def test_refresh_notifies_changed_vms_only(database_path: str) -> None:
             refresher.send_json({"jsonrpc": "2.0", "method": "list_vms", "id": 2})
             assert [item["running"] for item in refresher.receive_json()["result"]] == [True, False]
 
-    assert (notification["params"]["id"], notification["params"]["running"]) == (2, False)
+    assert (notification["params"]["id"], notification["params"]["running"], notification["params"]["ip_pending"]) == (
+        2,
+        False,
+        False,
+    )
 
 
 def test_failed_refresh_keeps_the_states(database_path: str) -> None:
@@ -570,3 +605,72 @@ def test_failed_refresh_keeps_the_states(database_path: str) -> None:
             assert socket.receive_json()["error"] == {"code": -32000, "message": "Connection refused"}
             socket.send_json({"jsonrpc": "2.0", "method": "list_vms", "id": 2})
             assert socket.receive_json()["result"][0]["running"] is True
+
+
+def test_provision_vm_runs_the_playbook_and_streams_the_output_to_every_client(database_path: str) -> None:
+    add_organization(database_path, *TRUENAS)
+    add_vms(database_path, 1, "172.30.0.13")
+    with client(database_path, {}, FakeVmHerdFs(), FakeVmHerdVm()) as test_client:
+        with test_client.websocket_connect("/rpc") as caller, test_client.websocket_connect("/rpc") as watcher:
+            call(caller, "provision_vm", {"id": 1})
+            started = caller.receive_json()
+            assert (started["method"], started["params"]["provision"]) == ("vm_updated", "running")
+            assert caller.receive_json() == {"jsonrpc": "2.0", "result": None, "id": 1}
+            call(caller, "provision_vm", {"id": 1}, id=2)
+            messages = []
+            while True:
+                message = caller.receive_json()
+                messages.append(message)
+                if message.get("method") == "vm_updated":
+                    break
+            assert watcher.receive_json() == started
+            assert [m["params"]["id"] for m in messages if m.get("method") == "provision_output"] == [1] * (
+                len(messages) - 2
+            )
+            error = {"code": -32000, "message": "VM '172.30.0.13' has a running provision"}
+            assert [m for m in messages if "id" in m] == [{"jsonrpc": "2.0", "error": error, "id": 2}]
+            assert messages[-1]["params"]["provision"] == "done"
+            text = "".join(m["params"]["text"] for m in messages if m.get("method") == "provision_output")
+            call(caller, "provision_output", {"id": 1}, id=3)
+            output = caller.receive_json()["result"]
+            assert output == text
+            line = "Provisioning 172.30.0.13: 192.168.0.3:/srv/vm-herd/workdir/truenas/172.30.0.13 on /root/work"
+            assert line in output
+            caller.send_json({"jsonrpc": "2.0", "method": "list_vms", "id": 4})
+            assert caller.receive_json()["result"][0]["provision"] == "done"
+
+
+def test_provision_vm_without_ip_or_of_unknown_vm_fails(database_path: str) -> None:
+    add_organization(database_path, *TRUENAS)
+    with Session(create_engine(f"sqlite:///{database_path}")) as session:
+        session.add(Vm(organization_id=1, name="box", ip=None, title="box", workdir="/root/work", provision_output=""))
+        session.commit()
+    with client(database_path, {}, FakeVmHerdFs(), FakeVmHerdVm()) as test_client:
+        with test_client.websocket_connect("/rpc") as socket:
+            call(socket, "provision_vm", {"id": 1})
+            assert socket.receive_json()["error"] == {"code": -32000, "message": "VM 'box' has no IP"}
+            call(socket, "provision_vm", {"id": 99})
+            assert socket.receive_json()["error"]["code"] == -32602
+            socket.send_json({"jsonrpc": "2.0", "method": "list_vms", "id": 2})
+            assert socket.receive_json()["result"][0]["provision"] is None
+
+
+def test_provision_output_returns_the_stored_text_and_a_restart_fails_an_interrupted_run(database_path: str) -> None:
+    add_organization(database_path, *TRUENAS)
+    add_vms(database_path, 1, "192.168.0.254", "192.168.0.253")
+    with Session(create_engine(f"sqlite:///{database_path}")) as session:
+        vm = session.get_one(Vm, 1)
+        vm.provision_state = "running"
+        vm.provision_output = "TASK [Mount the work directory]\n"
+        session.commit()
+    with client(database_path, {}, FakeVmHerdFs(), FakeVmHerdVm()) as test_client:
+        with test_client.websocket_connect("/rpc") as socket:
+            call(socket, "provision_output", {"id": 1})
+            output = socket.receive_json()["result"]
+            assert output == "TASK [Mount the work directory]\nvm-herd stopped during this run\n"
+            call(socket, "provision_output", {"id": 2})
+            assert socket.receive_json()["result"] == ""
+            call(socket, "provision_output", {"id": 99})
+            assert socket.receive_json()["error"]["code"] == -32602
+            socket.send_json({"jsonrpc": "2.0", "method": "list_vms", "id": 2})
+            assert [item["provision"] for item in socket.receive_json()["result"]] == ["failed", None]

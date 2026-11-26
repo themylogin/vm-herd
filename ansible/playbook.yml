@@ -1,0 +1,18 @@
+- hosts: all
+  gather_facts: false
+  tasks:
+    - name: Mount the work directory
+      ansible.posix.mount:
+        path: "{{ workdir }}"
+        src: "{{ host_ip }}:{{ workdir_src }}"
+        fstype: nfs
+        opts: vers=3,local_lock=all,_netdev,nofail,x-systemd.automount
+        state: mounted
+
+    - name: Mount the claude directory
+      ansible.posix.mount:
+        path: /root/.claude
+        src: "{{ host_ip }}:{{ claude_dir }}"
+        fstype: nfs
+        opts: vers=3,local_lock=all,_netdev,nofail,x-systemd.automount
+        state: mounted

@@ -2,8 +2,8 @@ import httpx2
 import pytest
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from tests.conftest import FakeVmHerdFs, FakeVmHerdVm, add_organization, add_vms
-from vm_herd.api import Context
+from tests.conftest import ANSIBLE, FakeVmHerdFs, FakeVmHerdVm, add_organization, add_vms
+from vm_herd.context import Context
 from vm_herd.mounts import load_mounted
 from vm_herd.vm_herd_fs import MountJson
 
@@ -12,7 +12,7 @@ TRUENAS_DST = "/home/themylogin/Dev/truenas"
 
 def context_for(database_path: str, fs: FakeVmHerdFs) -> Context:
     sessionmaker = async_sessionmaker(create_async_engine(f"sqlite+aiosqlite:///{database_path}"))
-    return Context(sessionmaker, "/srv/vm-herd", "/tmp/workdir", fs, FakeVmHerdVm())
+    return Context(sessionmaker, "/srv/vm-herd", "/tmp/workdir", fs, FakeVmHerdVm(), ANSIBLE)
 
 
 def seed(database_path: str) -> None:
