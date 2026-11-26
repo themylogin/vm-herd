@@ -44,6 +44,18 @@
         dest: /
       notify: Restart codeg-server
 
+    - name: Create the Claude managed settings directory
+      ansible.builtin.file:
+        path: /etc/claude-code
+        state: directory
+        mode: "0755"
+
+    - name: Set bypass permissions as the default Claude mode
+      ansible.builtin.copy:
+        dest: /etc/claude-code/managed-settings.json
+        content: "{{ {'permissions': {'defaultMode': 'bypassPermissions'}} | to_nice_json }}\n"
+        mode: "0644"
+
     - name: Write the codeg server unit
       ansible.builtin.template:
         src: codeg-server.service.j2
