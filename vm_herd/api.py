@@ -7,7 +7,7 @@ from typing import TypedDict
 
 import httpx2
 from jsonrpcserver import Error, InvalidParams, Result, Success
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import IntegrityError
 
 from vm_herd import provision
@@ -16,7 +16,7 @@ from vm_herd.jsonrpc import JsonRpcError
 from vm_herd.models import Organization, Vm
 from vm_herd.organizations import SharedOverlayJson, StoredOverlayJson
 from vm_herd.templates import templates_of
-from vm_herd.vm_herd_fs import OverlayJson
+from vm_herd.vm_herd_fs import FallbackJson, OverlayJson
 
 logger = logging.getLogger(__name__)
 
@@ -27,6 +27,8 @@ class OrganizationJson(TypedDict):
     title: str
     type: str
     template: str
+    active: bool
+    active_vm_id: int | None
 
 
 class TemplateJson(TypedDict):
@@ -40,6 +42,7 @@ class TemplateJson(TypedDict):
 async def list_organizations(context: Context) -> Result:
     async with context.sessionmaker() as session:
         organizations = await session.scalars(select(Organization).order_by(Organization.order, Organization.id))
+        active_vm_ids = dict((await session.execute(select(Vm.organization_id, Vm.id).where(Vm.active))).all())
         result: list[OrganizationJson] = [
             {
                 "id": organization.id,
@@ -47,10 +50,33 @@ async def list_organizations(context: Context) -> Result:
                 "title": organization.title,
                 "type": organization.type,
                 "template": organization.template,
+                "active": organization.active,
+                "active_vm_id": active_vm_ids.get(organization.id),
             }
             for organization in organizations
         ]
         return Success(result)
+
+
+async def activate_organization(context: Context, id: int) -> Result:
+    async with context.sessionmaker() as session:
+        if await session.get(Organization, id) is None:
+            return InvalidParams(f"No organization with id {id}")
+        await session.execute(update(Organization).values(active=False))
+        await session.execute(update(Organization).where(Organization.id == id).values(active=True))
+        await session.commit()
+    return Success(None)
+
+
+async def activate_vm(context: Context, id: int) -> Result:
+    async with context.sessionmaker() as session:
+        vm = await session.get(Vm, id)
+        if vm is None:
+            return InvalidParams(f"No VM with id {id}")
+        await session.execute(update(Vm).where(Vm.organization_id == vm.organization_id).values(active=False))
+        await session.execute(update(Vm).where(Vm.id == id).values(active=True))
+        await session.commit()
+    return Success(None)
 
 
 async def list_vms(context: Context) -> Result:
@@ -224,11 +250,15 @@ async def mount_vm(context: Context, id: int) -> Result:
             return Error(-32602, f"VM {vm.name!r} is a pet; pets are mounted on creation")
         previous = await session.get(Vm, context.mounted.get(organization.id, 0))
     overlay: OverlayJson | None = None
+    fallback: FallbackJson | None = None
     if organization.overlay is not None:
         stored: StoredOverlayJson = json.loads(organization.overlay)
         overlay = stored["individual"]
+        fallback = stored["fallback"]
     try:
-        await context.fs.mount("cattle", context.vm_dir(organization.name, vm.name), organization.dst, overlay)
+        await context.fs.mount(
+            "cattle", context.vm_dir(organization.name, vm.name), organization.dst, overlay, fallback
+        )
     except (JsonRpcError, httpx2.HTTPError) as error:
         return Error(-32000, str(error))
     context.mounted[organization.id] = vm.id
@@ -307,13 +337,13 @@ async def delete_vm(context: Context, id: int) -> Result:
     if context.mounted.get(organization.id) == id:
         del context.mounted[organization.id]
         await broadcast(context, "vm_updated", vm_json(context, vm))
+    try:
+        for bind in await context.fs.binds():
+            if bind["dst"] == src:
+                await context.fs.unbind(src)
+    except (JsonRpcError, httpx2.HTTPError) as error:
+        return Error(-32000, str(error))
     if organization.type == "cattle":
-        try:
-            for bind in await context.fs.binds():
-                if bind["dst"] == src:
-                    await context.fs.unbind(src)
-        except (JsonRpcError, httpx2.HTTPError) as error:
-            return Error(-32000, str(error))
         try:
             await asyncio.to_thread(shutil.rmtree, f"{context.workdir}/{organization.name}/{vm.name}")
         except FileNotFoundError:

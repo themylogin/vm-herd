@@ -29,7 +29,15 @@ import "./index.css"
 import { randomName } from "./names"
 import { connect } from "./rpc"
 
-type Organization = { id: number; name: string; title: string; type: "cattle" | "pet"; template: string }
+type Organization = {
+  id: number
+  name: string
+  title: string
+  type: "cattle" | "pet"
+  template: string
+  active: boolean
+  active_vm_id: number | null
+}
 type Provision = "running" | "failed" | "done"
 type Vm = {
   id: number
@@ -161,9 +169,18 @@ function App() {
   const list = useSyncExternalStore(vms.subscribe, vms.get)
   const output = useSyncExternalStore(terminal.subscribe, terminal.get)
   const organizationList = useSyncExternalStore(organizations.subscribe, organizations.get)
-  const [organizationId, setOrganizationId] = useState(String(organizations.get()[0]?.id))
-  const [currentVms, setCurrentVms] = useState<Record<string, string>>({ [organizationId]: firstVm(organizationId) })
-  const [visited, setVisited] = useState([firstVm(organizationId)])
+  const [organizationId, setOrganizationId] = useState(() =>
+    String((organizations.get().find((organization) => organization.active) ?? organizations.get()[0])?.id),
+  )
+  const [currentVms, setCurrentVms] = useState<Record<string, string>>(() =>
+    Object.fromEntries(
+      organizations
+        .get()
+        .filter((organization) => vms.get().some((vm) => vm.id === organization.active_vm_id))
+        .map((organization) => [String(organization.id), String(organization.active_vm_id)]),
+    ),
+  )
+  const [visited, setVisited] = useState(() => [currentVms[organizationId] ?? firstVm(organizationId)])
   const [renaming, setRenaming] = useState<number>()
   const [adding, setAdding] = useState(false)
   const [creating, setCreating] = useState(false)
@@ -224,11 +241,13 @@ function App() {
     setOrganizationId(value)
     setCurrentVms((ids) => ({ ...ids, [value]: vmId }))
     visit(vmId)
+    act("activate_organization", { id: Number(value) })
   }
 
   function selectVm(value: string) {
     setCurrentVms((ids) => ({ ...ids, [organizationId]: value }))
     visit(value)
+    act("activate_vm", { id: Number(value) })
   }
 
   function rename(id: number, title: string) {

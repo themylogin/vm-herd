@@ -50,6 +50,8 @@ def create_app(
                     request,
                     methods={
                         "list_organizations": api.list_organizations,
+                        "activate_organization": api.activate_organization,
+                        "activate_vm": api.activate_vm,
                         "list_vms": api.list_vms,
                         "reorder_organizations": api.reorder_organizations,
                         "reorder_vms": api.reorder_vms,

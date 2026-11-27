@@ -59,3 +59,37 @@ def test_vm_order_follows_the_id_within_each_organization(tmp_path: str, monkeyp
 
     with engine.connect() as connection:
         assert connection.execute(text('SELECT id, "order" FROM vm ORDER BY id')).all() == [(1, 0), (2, 0), (3, 1)]
+
+
+def test_active_flags_start_false_and_go_away_on_downgrade(tmp_path: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DATABASE_PATH", f"{tmp_path}/vm-herd.db")
+    config = Config()
+    config.set_main_option("script_location", "migrations")
+    command.upgrade(config, "5b8d2e6f1a93")
+    engine = create_engine(f"sqlite:///{tmp_path}/vm-herd.db")
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                'INSERT INTO organization (id, name, title, "order", type, template, dst) '
+                "VALUES (1, 'truenas', 'TrueNAS', 0, 'cattle', '*', '/')"
+            )
+        )
+        connection.execute(
+            text(
+                'INSERT INTO vm (id, organization_id, name, title, "order", workdir, provision_output) '
+                "VALUES (1, 1, 'a', 'a', 0, '/root/work', '')"
+            )
+        )
+
+    command.upgrade(config, "head")
+
+    with engine.connect() as connection:
+        assert connection.execute(text("SELECT active FROM organization")).all() == [(0,)]
+        assert connection.execute(text("SELECT active FROM vm")).all() == [(0,)]
+
+    command.downgrade(config, "5b8d2e6f1a93")
+
+    with engine.connect() as connection:
+        for table in ("organization", "vm"):
+            columns = [row[1] for row in connection.execute(text(f"PRAGMA table_info({table})"))]
+            assert "active" not in columns

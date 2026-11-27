@@ -12,6 +12,10 @@ class OverlayJson(TypedDict):
     directories: list[str]
 
 
+class FallbackJson(TypedDict):
+    src: str
+
+
 class SquashJson(TypedDict):
     uid: int
     gid: int
@@ -21,6 +25,7 @@ class MountJson(TypedDict):
     type: MountType
     src: str | None
     overlay: OverlayJson | None
+    fallback: FallbackJson | None
     dst: str
     squash: SquashJson | None
 
@@ -37,10 +42,19 @@ class VmHerdFs(JsonRpcClient):
         super().__init__(url, http)
         self.squash: SquashJson = {"uid": uid, "gid": gid}
 
-    async def mount(self, type: MountType, src: str, dst: str, overlay: OverlayJson | None = None) -> None:
+    async def mount(
+        self,
+        type: MountType,
+        src: str,
+        dst: str,
+        overlay: OverlayJson | None = None,
+        fallback: FallbackJson | None = None,
+    ) -> None:
         params: dict[str, object] = {"type": type, "src": src, "dst": dst, "squash": self.squash}
         if overlay is not None:
             params["overlay"] = overlay
+        if fallback is not None:
+            params["fallback"] = fallback
         await self.call("mount", params)
 
     async def umount(self, dst: str) -> None:

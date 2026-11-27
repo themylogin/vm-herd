@@ -52,6 +52,8 @@ OVERLAY = """\
         directories: [".idea"]
       shared:
         src: /home/themylogin/Dev/.vm-herd/shared/truenas
+      fallback:
+        src: /home/themylogin/Dev/.vm-herd/truenas-fallback
 """
 
 
@@ -60,7 +62,7 @@ def with_overlay(overlay: str) -> str:
     return EXAMPLE.replace(dst, dst + overlay)
 
 
-def test_overlay_loads_with_both_members(tmp_path: Path) -> None:
+def test_overlay_loads_with_all_members(tmp_path: Path) -> None:
     config = load_config(write(tmp_path, with_overlay(OVERLAY)))
 
     overlay = config.organizations["truenas"].overlay
@@ -68,6 +70,7 @@ def test_overlay_loads_with_both_members(tmp_path: Path) -> None:
     assert overlay.model_dump() == {
         "individual": {"src": "/home/themylogin/Dev/.vm-herd/overlay/truenas", "directories": [".idea"]},
         "shared": {"src": "/home/themylogin/Dev/.vm-herd/shared/truenas"},
+        "fallback": {"src": "/home/themylogin/Dev/.vm-herd/truenas-fallback"},
     }
 
 
@@ -80,6 +83,20 @@ def test_overlay_with_only_shared_loads(tmp_path: Path) -> None:
     assert overlay.model_dump() == {
         "individual": None,
         "shared": {"src": "/home/themylogin/Dev/.vm-herd/shared/truenas"},
+        "fallback": None,
+    }
+
+
+def test_overlay_with_only_fallback_loads(tmp_path: Path) -> None:
+    text = with_overlay("    overlay:\n      fallback:\n        src: /home/themylogin/Dev/.vm-herd/truenas-fallback\n")
+
+    overlay = load_config(write(tmp_path, text)).organizations["truenas"].overlay
+
+    assert overlay is not None
+    assert overlay.model_dump() == {
+        "individual": None,
+        "shared": None,
+        "fallback": {"src": "/home/themylogin/Dev/.vm-herd/truenas-fallback"},
     }
 
 
@@ -88,12 +105,28 @@ def test_overlay_with_only_shared_loads(tmp_path: Path) -> None:
     [
         (
             EXAMPLE.replace("    dst: /home/themylogin/Dev/%s\n", "    dst: /home/themylogin/Dev/%s\n" + OVERLAY),
-            "overlay is only allowed for a cattle organization",
+            "overlay.individual is only allowed for a cattle organization",
+        ),
+        (
+            EXAMPLE.replace(
+                "    dst: /home/themylogin/Dev/%s\n",
+                "    dst: /home/themylogin/Dev/%s\n"
+                "    overlay:\n      fallback:\n        src: /home/themylogin/Dev/.vm-herd/personal-fallback\n",
+            ),
+            "overlay.fallback is only allowed for a cattle organization",
         ),
         (with_overlay(OVERLAY.replace("src: /home/themylogin/Dev/.vm-herd/overlay", "src: overlay")), "absolute path"),
         (with_overlay(OVERLAY.replace('directories: [".idea"]', "directories: []")), "directories"),
         (with_overlay(OVERLAY.replace('directories: [".idea"]', 'directories: [".idea/x"]')), "without /"),
         (with_overlay("    overlay:\n      squash:\n        uid: 1000\n"), "squash"),
+        (with_overlay("    overlay:\n      fallback:\n        src: truenas-fallback\n"), "absolute path"),
+        (
+            with_overlay(
+                "    overlay:\n      fallback:\n        src: /home/themylogin/Dev/.vm-herd/truenas-fallback\n"
+                '        directories: [".git"]\n'
+            ),
+            "fallback.directories",
+        ),
     ],
 )
 def test_invalid_overlay_is_rejected(tmp_path: Path, text: str, message: str) -> None:
@@ -242,11 +275,40 @@ def test_sync_stores_the_overlay_and_drops_it_with_the_file(database_path: str, 
     assert json.loads(stored[0]) == {
         "individual": {"src": "/home/themylogin/Dev/.vm-herd/overlay/truenas", "directories": [".idea"]},
         "shared": {"src": "/home/themylogin/Dev/.vm-herd/shared/truenas"},
+        "fallback": {"src": "/home/themylogin/Dev/.vm-herd/truenas-fallback"},
     }
 
     sync(database_path, tmp_path, EXAMPLE)
 
     assert overlays(database_path) == [None, None]
+
+
+def test_sync_stores_a_null_fallback_for_an_overlay_without_it(database_path: str, tmp_path: Path) -> None:
+    text = with_overlay("    overlay:\n      shared:\n        src: /home/themylogin/Dev/.vm-herd/shared/truenas\n")
+
+    sync(database_path, tmp_path, text)
+
+    stored = overlays(database_path)[0]
+    assert stored is not None
+    assert json.loads(stored)["fallback"] is None
+
+
+def test_sync_stores_the_shared_overlay_of_a_pet(database_path: str, tmp_path: Path) -> None:
+    text = EXAMPLE.replace(
+        "    dst: /home/themylogin/Dev/%s\n",
+        "    dst: /home/themylogin/Dev/%s\n"
+        "    overlay:\n      shared:\n        src: /home/themylogin/Dev/personal-skills\n",
+    )
+
+    sync(database_path, tmp_path, text)
+
+    stored = overlays(database_path)[1]
+    assert stored is not None
+    assert json.loads(stored) == {
+        "individual": None,
+        "shared": {"src": "/home/themylogin/Dev/personal-skills"},
+        "fallback": None,
+    }
 
 
 def test_sync_keeps_organizations_removed_from_the_file(database_path: str, tmp_path: Path) -> None:
@@ -258,3 +320,15 @@ def test_sync_keeps_organizations_removed_from_the_file(database_path: str, tmp_
         (1, "truenas", "TrueNAS", 0, "cattle", "TrueNAS-*", "/home/themylogin/Dev/truenas"),
         (2, "personal", "Personal", 1, "pet", "Ubuntu-CLI", "/home/themylogin/Dev/%s"),
     ]
+
+
+def test_sync_keeps_the_active_flag(database_path: str, tmp_path: Path) -> None:
+    sync(database_path, tmp_path, EXAMPLE)
+    with Session(create_engine(f"sqlite:///{database_path}")) as session:
+        session.get_one(Organization, 2).active = True
+        session.commit()
+
+    sync(database_path, tmp_path, EXAMPLE)
+
+    with Session(create_engine(f"sqlite:///{database_path}")) as session:
+        assert list(session.scalars(select(Organization.active).order_by(Organization.id))) == [False, True]

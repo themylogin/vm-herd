@@ -25,6 +25,8 @@ organizations:
         directories: [".idea"]
       shared:
         src: /dev/shared/four
+      fallback:
+        src: /dev/fallback/four
   five:
     title: Five
     type: pet

@@ -4,7 +4,7 @@ import httpx2
 import pytest
 
 from vm_herd.jsonrpc import JsonRpcError
-from vm_herd.vm_herd_fs import OverlayJson, VmHerdFs
+from vm_herd.vm_herd_fs import FallbackJson, OverlayJson, VmHerdFs
 
 
 def daemon(requests: list[httpx2.Request], body: object) -> httpx2.MockTransport:
@@ -56,6 +56,26 @@ async def test_mount_with_overlay_sends_it_next_to_squash() -> None:
 
 
 @pytest.mark.anyio
+async def test_mount_with_fallback_sends_it_next_to_overlay_and_squash() -> None:
+    overlay: OverlayJson = {"src": "/home/themylogin/Dev/.vm-herd/truenas/overlay", "directories": [".idea"]}
+    fallback: FallbackJson = {"src": "/home/themylogin/Dev/.vm-herd/truenas-fallback"}
+    requests: list[httpx2.Request] = []
+    async with httpx2.AsyncClient(transport=daemon(requests, {"jsonrpc": "2.0", "id": 1, "result": None})) as http:
+        await VmHerdFs("http://192.168.0.10:8742", http, 1000, 1000).mount(
+            "cattle", "/srv/vm-herd/workdir/truenas/box", "/home/themylogin/Dev/truenas", overlay, fallback
+        )
+
+    assert json.loads(requests[0].content)["params"] == {
+        "type": "cattle",
+        "src": "/srv/vm-herd/workdir/truenas/box",
+        "dst": "/home/themylogin/Dev/truenas",
+        "squash": {"uid": 1000, "gid": 1000},
+        "overlay": {"src": "/home/themylogin/Dev/.vm-herd/truenas/overlay", "directories": [".idea"]},
+        "fallback": {"src": "/home/themylogin/Dev/.vm-herd/truenas-fallback"},
+    }
+
+
+@pytest.mark.anyio
 async def test_umount_sends_the_dst() -> None:
     requests: list[httpx2.Request] = []
     async with httpx2.AsyncClient(transport=daemon(requests, {"jsonrpc": "2.0", "id": 1, "result": None})) as http:
@@ -88,9 +108,17 @@ async def test_mounts_returns_the_items() -> None:
             "src": None,
             "dst": "/home/themylogin/Dev/truenas",
             "overlay": {"src": "/o", "directories": [".idea"]},
+            "fallback": {"src": "/f"},
             "squash": {"uid": 1000, "gid": 1000},
         },
-        {"type": "pet", "src": "/srv/w/personal/x", "dst": "/home/themylogin/Dev/x", "overlay": None, "squash": None},
+        {
+            "type": "pet",
+            "src": "/srv/w/personal/x",
+            "dst": "/home/themylogin/Dev/x",
+            "overlay": None,
+            "fallback": None,
+            "squash": None,
+        },
     ]
     requests: list[httpx2.Request] = []
     async with httpx2.AsyncClient(transport=daemon(requests, {"jsonrpc": "2.0", "id": 1, "result": items})) as http:

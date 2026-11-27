@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 from vm_herd.context import AnsibleConfig
 from vm_herd.jsonrpc import JsonRpcError
 from vm_herd.models import Organization, Vm
-from vm_herd.vm_herd_fs import BindJson, MountJson, MountType, OverlayJson, VmHerdFs
+from vm_herd.vm_herd_fs import BindJson, FallbackJson, MountJson, MountType, OverlayJson, VmHerdFs
 from vm_herd.vm_herd_vm import DaemonTemplateJson, MachineJson, VmHerdVm
 
 ANSIBLE = AnsibleConfig(
@@ -72,6 +72,7 @@ class FakeVmHerdFs(VmHerdFs):
         self.umount_error: Exception | None = None
         self.calls: list[tuple[MountType, str, str]] = []
         self.overlays: list[OverlayJson | None] = []
+        self.fallbacks: list[FallbackJson | None] = []
         self.umounts: list[str] = []
         self.binds_list: list[BindJson] = []
         self.bind_error: Exception | None = None
@@ -80,11 +81,19 @@ class FakeVmHerdFs(VmHerdFs):
         self.bind_calls: list[tuple[str, str]] = []
         self.unbinds: list[str] = []
 
-    async def mount(self, type: MountType, src: str, dst: str, overlay: OverlayJson | None = None) -> None:
+    async def mount(
+        self,
+        type: MountType,
+        src: str,
+        dst: str,
+        overlay: OverlayJson | None = None,
+        fallback: FallbackJson | None = None,
+    ) -> None:
         if self.error is not None:
             raise self.error
         self.calls.append((type, src, dst))
         self.overlays.append(overlay)
+        self.fallbacks.append(fallback)
 
     async def umount(self, dst: str) -> None:
         if self.umount_error is not None:

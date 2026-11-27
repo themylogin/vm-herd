@@ -18,7 +18,7 @@ Defines where vm-herd keeps its data, how the organizations are configured and v
 - **THEN** the backend does not start, and the error names `DATA_DIR`
 
 ### Requirement: Config file format
-`config.yaml` SHALL have one key `organizations`. It maps each organization name to `title`, `type`, `template`, `dst` and an optional `overlay`. `type` SHALL be `cattle` or `pet`. `title`, `type`, `template` and `dst` SHALL be required, non-empty strings. `overlay` SHALL have an optional `individual` with `src` and `directories`, and an optional `shared` with `src`. vm-herd sends `individual` with each mount and `shared` with the bind of each new VM.
+`config.yaml` SHALL have one key `organizations`. It maps each organization name to `title`, `type`, `template`, `dst` and an optional `overlay`. `type` SHALL be `cattle` or `pet`. `title`, `type`, `template` and `dst` SHALL be required, non-empty strings. `overlay` SHALL have the optional members `individual` (`src`, `directories`), `shared` (`src`) and `fallback` (`src`). vm-herd sends `individual` and `fallback` with each cattle mount and `shared` with the bind of each new VM.
 
 #### Scenario: Example file
 - **GIVEN** `config.yaml` is
@@ -35,6 +35,8 @@ Defines where vm-herd keeps its data, how the organizations are configured and v
           directories: [".idea"]
         shared:
           src: /home/themylogin/Dev/truenas-skills
+        fallback:
+          src: /home/themylogin/Dev/.vm-herd/truenas-fallback
     personal:
       title: Personal
       type: pet
@@ -46,6 +48,11 @@ Defines where vm-herd keeps its data, how the organizations are configured and v
 
 #### Scenario: Overlay with one member
 - **GIVEN** `truenas` has `overlay: {shared: {src: /home/themylogin/Dev/truenas-skills}}`
+- **WHEN** the backend starts
+- **THEN** the backend accepts the file
+
+#### Scenario: Overlay with only a fallback
+- **GIVEN** `truenas` has `overlay: {fallback: {src: /home/themylogin/Dev/.vm-herd/truenas-fallback}}`
 - **WHEN** the backend starts
 - **THEN** the backend accepts the file
 
@@ -77,9 +84,13 @@ The backend SHALL validate `config.yaml` on start and SHALL not start when the f
 - **WHEN** `dst` is `/nonexistent/%s` for a `pet` organization
 - **THEN** the backend starts
 
+#### Scenario: Pet with a shared overlay
+- **WHEN** `personal` has `type: pet` and `overlay: {shared: {src: /home/themylogin/Dev/personal-skills}}`
+- **THEN** the backend starts
+
 #### Scenario: Pet with overlay
-- **WHEN** `personal` has `type: pet` and an `overlay`
-- **THEN** the backend does not start, and the error names `overlay`
+- **WHEN** `personal` has `type: pet` and `overlay: {individual: {src: /home/themylogin/Dev/.vm-herd/personal/overlay, directories: [".idea"]}}`
+- **THEN** the backend does not start, and the error names `overlay.individual`
 
 #### Scenario: Relative overlay src
 - **WHEN** `truenas` has `overlay: {individual: {src: overlay, directories: [".idea"]}}`
@@ -176,7 +187,15 @@ Each VM SHALL have an `order` within its organization. A new VM SHALL get an `or
 - **THEN** only `TrueNAS-25.1` is a template of `truenas`
 
 ### Requirement: Overlay validation
-The backend SHALL not start when a `pet` organization has an `overlay`. It SHALL also not start when an overlay `src` is not an absolute path, or when `directories` is empty or holds a name with `/`. The error SHALL name the problem.
+The backend SHALL not start when a `pet` organization has `overlay.individual` or `overlay.fallback`. A `pet` organization SHALL accept `overlay.shared`. The backend SHALL also not start when an overlay `src` is not an absolute path, when `directories` is empty or holds a name with `/`, or when `fallback` has a key other than `src`. The error SHALL name the problem.
+
+#### Scenario: Pet with a fallback
+- **WHEN** `personal` has `type: pet` and `overlay: {fallback: {src: /home/themylogin/Dev/.vm-herd/personal-fallback}}`
+- **THEN** the backend does not start, and the error names `overlay.fallback`
+
+#### Scenario: Pet with shared and individual
+- **WHEN** `personal` has `type: pet` and an `overlay` with `shared` and `individual`
+- **THEN** the backend does not start, and the error names `overlay.individual`
 
 #### Scenario: Empty directories
 - **WHEN** `truenas` has `overlay: {individual: {src: /home/themylogin/Dev/.vm-herd/truenas/overlay, directories: []}}`
@@ -186,6 +205,14 @@ The backend SHALL not start when a `pet` organization has an `overlay`. It SHALL
 - **WHEN** `truenas` has `overlay: {individual: {src: /home/themylogin/Dev/.vm-herd/truenas/overlay, directories: [".idea/x"]}}`
 - **THEN** the backend does not start
 
+#### Scenario: Relative fallback src
+- **WHEN** `truenas` has `overlay: {fallback: {src: truenas-fallback}}`
+- **THEN** the backend does not start, and the error names `absolute path`
+
+#### Scenario: Unknown fallback key
+- **WHEN** `truenas` has `overlay: {fallback: {src: /home/themylogin/Dev/.vm-herd/truenas-fallback, directories: [".git"]}}`
+- **THEN** the backend does not start, and the error names `directories`
+
 ### Requirement: Organization order on sync
 On each start, a known organization SHALL keep its `order`. A new organization SHALL get an `order` after the highest `order` in the table. Several new organizations SHALL get their orders in file order.
 
@@ -194,3 +221,16 @@ On each start, a known organization SHALL keep its `order`. A new organization S
 - **AND** `config.yaml` lists `truenas`, `personal` and `lab` in this order
 - **WHEN** the backend starts
 - **THEN** `personal` has `order` 1 and `lab` has `order` 2
+
+### Requirement: Stored fallback
+The `overlay` JSON of an organization row SHALL hold `fallback` as `{"src": <src>}` when the file has `overlay.fallback`, and as `null` when the file has an `overlay` without `fallback`.
+
+#### Scenario: Fallback stored
+- **GIVEN** `truenas` has the overlay of the example file
+- **WHEN** the backend starts
+- **THEN** the `overlay` of `truenas` holds `"fallback": {"src": "/home/themylogin/Dev/.vm-herd/truenas-fallback"}`
+
+#### Scenario: Overlay without a fallback
+- **GIVEN** `truenas` has `overlay: {shared: {src: /home/themylogin/Dev/truenas-skills}}`
+- **WHEN** the backend starts
+- **THEN** the `overlay` of `truenas` holds `"fallback": null`

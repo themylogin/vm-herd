@@ -70,6 +70,12 @@ def reset() -> Iterator[None]:
     rpc("reorder_organizations", {"ids": [1, 2, 3, 4, 5]})
     one = sorted(vm["id"] for vm in rpc("list_vms", {})["result"] if vm["organization_id"] == 1)
     rpc("reorder_vms", {"organization_id": 1, "ids": one})
+    rpc("activate_organization", {"id": 1})
+    first_vms: dict[int, int] = {}
+    for vm in rpc("list_vms", {})["result"]:
+        first_vms.setdefault(vm["organization_id"], vm["id"])
+    for id in first_vms.values():
+        rpc("activate_vm", {"id": id})
     yield
 
 
@@ -294,8 +300,8 @@ def test_duplicate_name_keeps_the_dialog_open_with_a_message(page: Page) -> None
 def test_new_vm_reaches_another_browser(page: Page, browser: Browser) -> None:
     other = browser.new_context().new_page()
     other.goto("http://frontend/")
-    organization_tabs(other).nth(3).click()
     open_page(page)
+    organization_tabs(other).nth(3).click()
     organization_tabs(page).nth(3).click()
 
     open_add_dialog(page).fill("shared-box")
@@ -373,6 +379,7 @@ def test_mount_in_an_organization_with_overlay_sends_the_overlay(page: Page) -> 
             "dst": "/dev/four",
             "squash": {"uid": 1000, "gid": 1000},
             "overlay": {"src": "/dev/overlay/four", "directories": [".idea"]},
+            "fallback": {"src": "/dev/fallback/four"},
         }
     ]
 
@@ -1156,4 +1163,96 @@ def test_reorders_reach_another_browser(page: Page, browser: Browser) -> None:
 
     expect(organization_tabs(other)).to_have_text(["Three", "One", "Two", "Four", "Five"])
     expect(vm_tabs(other)).to_have_text(["172.30.0.12", "172.30.0.11"])
+    other.close()
+
+
+def stored_selection() -> dict[int, tuple[bool, int | None]]:
+    items = rpc("list_organizations", {})["result"]
+    return {item["id"]: (item["active"], item["active_vm_id"]) for item in items}
+
+
+def wait_for_stored(organization_id: int, active: bool, vm_name: str | None) -> None:
+    expected = None
+    if vm_name is not None:
+        expected = vm_id(vm_name)
+    deadline = time.monotonic() + 5
+    while stored_selection()[organization_id] != (active, expected):
+        if time.monotonic() > deadline:
+            raise AssertionError(f"organization {organization_id} has {stored_selection()[organization_id]}")
+        time.sleep(0.1)
+
+
+def test_reload_keeps_the_current_vm_tab(page: Page) -> None:
+    open_page(page)
+
+    vm_tabs(page).nth(1).click()
+    wait_for_stored(1, True, "172.30.0.12")
+    page.reload()
+
+    expect(vm_tabs(page)).to_have_text(["172.30.0.11", "172.30.0.12"])
+    expect(vm_tabs(page).nth(1)).to_have_attribute("aria-selected", "true")
+    expect(page.locator("iframe:visible")).to_have_attribute("src", "http://172.30.0.12:3080/workspace")
+
+
+def test_reload_keeps_the_organization(page: Page) -> None:
+    open_page(page)
+
+    organization_tabs(page).nth(1).click()
+    wait_for_stored(2, True, "172.30.0.13")
+    page.reload()
+
+    expect(organization_tabs(page).nth(1)).to_have_attribute("aria-selected", "true")
+    expect(vm_tabs(page)).to_have_text(["172.30.0.13"])
+
+
+def test_stored_vm_of_another_organization_is_current_after_a_reload(page: Page) -> None:
+    open_four(page, "store-a", "store-b")
+    vm_tabs(page).filter(has_text="store-b").click()
+    organization_tabs(page).first.click()
+    wait_for_stored(1, True, "172.30.0.11")
+    wait_for_stored(4, False, "store-b")
+
+    page.reload()
+    expect(organization_tabs(page).first).to_have_attribute("aria-selected", "true")
+    organization_tabs(page).nth(3).click()
+
+    expect(vm_tabs(page).filter(has_text="store-b")).to_have_attribute("aria-selected", "true")
+
+
+def test_deleted_stored_vm_leaves_the_first_vm_current_after_a_reload(page: Page) -> None:
+    open_four(page, "kept-a", "deleted-b")
+    vm_tabs(page).filter(has_text="deleted-b").click()
+    wait_for_stored(4, True, "deleted-b")
+    confirm_delete(page, "deleted-b")
+    expect(vm_tabs(page).filter(has_text="deleted-b")).to_have_count(0)
+
+    page.reload()
+
+    expect(organization_tabs(page).nth(3)).to_have_attribute("aria-selected", "true")
+    expect(vm_tabs(page).first).to_have_attribute("aria-selected", "true")
+
+
+def test_drag_stores_no_vm(page: Page) -> None:
+    sent = record_frames(page, "framesent")
+    open_page(page)
+
+    drag(page, vm_tabs(page).nth(1), vm_tabs(page).first)
+
+    expect(vm_tabs(page)).to_have_text(["172.30.0.12", "172.30.0.11"])
+    wait_for_frame(page, sent, "reorder_vms")
+    assert [frame for frame in sent if "activate" in frame] == []
+
+
+def test_other_open_page_keeps_its_organization_until_its_reload(page: Page, browser: Browser) -> None:
+    other = browser.new_context().new_page()
+    other.goto("http://frontend/")
+    expect(vm_tabs(other)).to_have_text(["172.30.0.11", "172.30.0.12"])
+    open_page(page)
+
+    organization_tabs(page).nth(1).click()
+    wait_for_stored(2, True, "172.30.0.13")
+
+    expect(organization_tabs(other).first).to_have_attribute("aria-selected", "true")
+    other.reload()
+    expect(organization_tabs(other).nth(1)).to_have_attribute("aria-selected", "true")
     other.close()

@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 import yaml
 
 from vm_herd.models import Organization
-from vm_herd.vm_herd_fs import OverlayJson
+from vm_herd.vm_herd_fs import FallbackJson, OverlayJson
 
 
 class UniqueKeyLoader(yaml.SafeLoader):
@@ -49,11 +49,18 @@ class SharedOverlay(BaseModel):
     src: Annotated[str, AfterValidator(absolute_path)]
 
 
+class FallbackOverlay(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    src: Annotated[str, AfterValidator(absolute_path)]
+
+
 class Overlay(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     individual: IndividualOverlay | None = None
     shared: SharedOverlay | None = None
+    fallback: FallbackOverlay | None = None
 
 
 class SharedOverlayJson(TypedDict):
@@ -63,6 +70,7 @@ class SharedOverlayJson(TypedDict):
 class StoredOverlayJson(TypedDict):
     individual: OverlayJson | None
     shared: SharedOverlayJson | None
+    fallback: FallbackJson | None
 
 
 class OrganizationConfig(BaseModel):
@@ -81,9 +89,12 @@ class OrganizationConfig(BaseModel):
         return self
 
     @model_validator(mode="after")
-    def overlay_only_for_cattle(self) -> Self:
+    def pet_overlay_only_shared(self) -> Self:
         if self.type == "pet" and self.overlay is not None:
-            raise ValueError("overlay is only allowed for a cattle organization")
+            if self.overlay.individual is not None:
+                raise ValueError("overlay.individual is only allowed for a cattle organization")
+            if self.overlay.fallback is not None:
+                raise ValueError("overlay.fallback is only allowed for a cattle organization")
         return self
 
 

@@ -15,7 +15,7 @@ from vm_herd.app import create_app
 from vm_herd.codeg import ConversationStatus
 from vm_herd.jsonrpc import JsonRpcError
 from vm_herd.models import Vm
-from vm_herd.vm_herd_fs import MountJson, OverlayJson
+from vm_herd.vm_herd_fs import FallbackJson, MountJson, OverlayJson
 
 TRUENAS = ("truenas", "TrueNAS", 0, "cattle", "TrueNAS-*", "/home/themylogin/Dev/truenas")
 PERSONAL = ("personal", "Personal", 1, "pet", "Ubuntu-CLI", "/home/themylogin/Dev/%s")
@@ -30,7 +30,9 @@ TRUENAS_VM = {
 }
 CREATE = {"template": "TrueNAS-25.10", "cpus": 4, "memory": 6144, "disks": 6, "disk_size": 16}
 PET_CREATE = CREATE | {"template": "Ubuntu-CLI"}
-SHARED_OVERLAY = json.dumps({"individual": None, "shared": {"src": "/home/themylogin/Dev/truenas-skills"}})
+SHARED_OVERLAY = json.dumps(
+    {"individual": None, "shared": {"src": "/home/themylogin/Dev/truenas-skills"}, "fallback": None}
+)
 
 
 def client(
@@ -71,6 +73,7 @@ def cattle_mount(src: str | None, overlay: OverlayJson | None = None) -> MountJs
         "type": "cattle",
         "src": src,
         "overlay": overlay,
+        "fallback": None,
         "dst": "/home/themylogin/Dev/truenas",
         "squash": {"uid": 1000, "gid": 1000},
     }
@@ -209,9 +212,101 @@ def test_list_organizations_orders_by_order_then_id_with_type(database_path: str
         with test_client.websocket_connect("/rpc") as socket:
             socket.send_json({"jsonrpc": "2.0", "method": "list_organizations", "id": 1})
             assert socket.receive_json()["result"] == [
-                {"id": 2, "name": "truenas", "title": "TrueNAS", "type": "cattle", "template": "TrueNAS-*"},
-                {"id": 1, "name": "personal", "title": "Personal", "type": "pet", "template": "Ubuntu-CLI"},
+                {
+                    "id": 2,
+                    "name": "truenas",
+                    "title": "TrueNAS",
+                    "type": "cattle",
+                    "template": "TrueNAS-*",
+                    "active": False,
+                    "active_vm_id": None,
+                },
+                {
+                    "id": 1,
+                    "name": "personal",
+                    "title": "Personal",
+                    "type": "pet",
+                    "template": "Ubuntu-CLI",
+                    "active": False,
+                    "active_vm_id": None,
+                },
             ]
+
+
+def selection(socket: object) -> list[tuple[int, bool, int | None]]:
+    call(socket, "list_organizations", {}, 9)
+    items = response(socket)["result"]
+    return [(item["id"], item["active"], item["active_vm_id"]) for item in items]
+
+
+def test_activate_organization_leaves_only_that_organization_active(database_path: str) -> None:
+    add_organization(database_path, *TRUENAS)
+    add_organization(database_path, *PERSONAL)
+    with client(database_path, {}, FakeVmHerdFs(), FakeVmHerdVm()) as test_client:
+        with test_client.websocket_connect("/rpc") as socket, test_client.websocket_connect("/rpc") as watcher:
+            call(socket, "activate_organization", {"id": 1})
+            assert socket.receive_json() == {"jsonrpc": "2.0", "result": None, "id": 1}
+            call(socket, "activate_organization", {"id": 2})
+            assert socket.receive_json() == {"jsonrpc": "2.0", "result": None, "id": 1}
+            assert selection(socket) == [(1, False, None), (2, True, None)]
+            call(watcher, "list_organizations", {}, 5)
+            assert watcher.receive_json()["id"] == 5
+
+
+def test_activate_vm_keeps_the_active_vm_of_other_organizations(database_path: str) -> None:
+    add_organization(database_path, *TRUENAS)
+    add_organization(database_path, *PERSONAL)
+    add_vms(database_path, 1, "192.168.0.254", "192.168.0.253")
+    add_vms(database_path, 2, "192.168.0.198")
+    with client(database_path, {}, FakeVmHerdFs(), FakeVmHerdVm()) as test_client:
+        with test_client.websocket_connect("/rpc") as socket, test_client.websocket_connect("/rpc") as watcher:
+            for id in (3, 1, 2):
+                call(socket, "activate_vm", {"id": id})
+                assert socket.receive_json() == {"jsonrpc": "2.0", "result": None, "id": 1}
+            assert selection(socket) == [(1, False, 2), (2, False, 3)]
+            call(watcher, "list_organizations", {}, 5)
+            assert watcher.receive_json()["id"] == 5
+
+
+@pytest.mark.parametrize(("method", "id"), [("activate_organization", 9), ("activate_vm", 99)])
+def test_activation_of_an_unknown_id_changes_nothing(database_path: str, method: str, id: int) -> None:
+    add_organization(database_path, *TRUENAS)
+    add_vms(database_path, 1, "192.168.0.254")
+    with client(database_path, {}, FakeVmHerdFs(), FakeVmHerdVm()) as test_client:
+        with test_client.websocket_connect("/rpc") as socket:
+            call(socket, "activate_organization", {"id": 1})
+            call(socket, "activate_vm", {"id": 1}, 2)
+            assert [response(socket)["id"] for _ in range(2)] == [1, 2]
+            call(socket, method, {"id": id}, 3)
+            assert socket.receive_json()["error"]["code"] == -32602
+            assert selection(socket) == [(1, True, 1)]
+
+
+def test_deleted_active_vm_leaves_no_active_vm(database_path: str) -> None:
+    add_organization(database_path, *TRUENAS)
+    add_vms(database_path, 1, "192.168.0.254", "192.168.0.253")
+    with client(database_path, {}, FakeVmHerdFs(), FakeVmHerdVm()) as test_client:
+        with test_client.websocket_connect("/rpc") as socket:
+            call(socket, "activate_vm", {"id": 2})
+            assert response(socket)["result"] is None
+            call(socket, "delete_vm", {"id": 2}, 2)
+            assert response(socket)["result"] is None
+            assert selection(socket) == [(1, False, None)]
+
+
+def test_selection_stays_after_a_restart(database_path: str) -> None:
+    add_organization(database_path, *TRUENAS)
+    add_organization(database_path, *PERSONAL)
+    add_vms(database_path, 2, "192.168.0.198")
+    with client(database_path, {}, FakeVmHerdFs(), FakeVmHerdVm()) as test_client:
+        with test_client.websocket_connect("/rpc") as socket:
+            call(socket, "activate_organization", {"id": 2})
+            call(socket, "activate_vm", {"id": 1}, 2)
+            assert [response(socket)["id"] for _ in range(2)] == [1, 2]
+
+    with client(database_path, {}, FakeVmHerdFs(), FakeVmHerdVm()) as test_client:
+        with test_client.websocket_connect("/rpc") as socket:
+            assert selection(socket) == [(1, False, None), (2, True, 1)]
 
 
 def test_create_vm_goes_after_the_last_vm_of_its_organization(database_path: str) -> None:
@@ -434,7 +529,8 @@ def test_failed_machine_creation_leaves_nothing_and_notifies_nobody(
 def test_create_binds_the_shared_store_into_the_work_directory(
     database_path: str, overlay: dict[str, object], binds: list[tuple[str, str]]
 ) -> None:
-    add_organization(database_path, *TRUENAS, json.dumps({"individual": None, "shared": None} | overlay))
+    stored = {"individual": None, "shared": None, "fallback": None} | overlay
+    add_organization(database_path, *TRUENAS, json.dumps(stored))
     fs = FakeVmHerdFs()
     vm = with_templates()
     with client(database_path, {}, fs, vm) as test_client:
@@ -560,6 +656,24 @@ def test_create_pet_vm_mounts_its_directory_at_dst_with_the_name(database_path: 
         assert session.scalar(select(Vm.workdir)) == "/srv/work"
 
 
+def test_create_pet_vm_binds_the_shared_store_and_mounts_without_overlay(database_path: str) -> None:
+    add_organization(database_path, *TRUENAS)
+    overlay = {"individual": None, "shared": {"src": "/home/themylogin/Dev/personal-skills"}, "fallback": None}
+    add_organization(database_path, *PERSONAL, json.dumps(overlay))
+    fs = FakeVmHerdFs()
+    vm = with_templates()
+    with client(database_path, {}, fs, vm) as test_client:
+        with test_client.websocket_connect("/rpc") as socket:
+            call(socket, "create_vm", {"organization_id": 2, "name": "workstation", **PET_CREATE})
+            assert response(socket)["result"]["running"] is True
+
+    assert fs.bind_calls == [("/home/themylogin/Dev/personal-skills", "/srv/vm-herd/workdir/personal/workstation")]
+    assert fs.calls == [("pet", "/srv/vm-herd/workdir/personal/workstation", "/home/themylogin/Dev/workstation")]
+    assert fs.overlays == [None]
+    assert fs.fallbacks == [None]
+    assert [method for method, _ in vm.calls][:2] == ["create_vm", "start_vm"]
+
+
 def test_failed_pet_mount_keeps_the_vm_and_reports_the_daemon_error(database_path: str) -> None:
     add_organization(database_path, *TRUENAS)
     add_organization(database_path, *PERSONAL)
@@ -669,23 +783,44 @@ def test_mount_marks_the_vm_and_unmarks_the_previous_one(database_path: str) -> 
 
     assert fs.calls == [("cattle", "/srv/vm-herd/workdir/truenas/192.168.0.253", "/home/themylogin/Dev/truenas")]
     assert fs.overlays == [None]
+    assert fs.fallbacks == [None]
 
 
 @pytest.mark.parametrize(
-    ("overlay", "sent"),
+    ("overlay", "sent", "sent_fallback"),
     [
         (
             {
                 "individual": {"src": "/home/themylogin/Dev/.vm-herd/truenas/overlay", "directories": [".idea"]},
                 "shared": {"src": "/home/themylogin/Dev/truenas-skills"},
+                "fallback": None,
             },
             {"src": "/home/themylogin/Dev/.vm-herd/truenas/overlay", "directories": [".idea"]},
+            None,
         ),
-        ({"individual": None, "shared": {"src": "/home/themylogin/Dev/truenas-skills"}}, None),
+        (
+            {"individual": None, "shared": {"src": "/home/themylogin/Dev/truenas-skills"}, "fallback": None},
+            None,
+            None,
+        ),
+        (
+            {
+                "individual": {"src": "/home/themylogin/Dev/.vm-herd/truenas/overlay", "directories": [".idea"]},
+                "shared": None,
+                "fallback": {"src": "/home/themylogin/Dev/.vm-herd/truenas-fallback"},
+            },
+            {"src": "/home/themylogin/Dev/.vm-herd/truenas/overlay", "directories": [".idea"]},
+            {"src": "/home/themylogin/Dev/.vm-herd/truenas-fallback"},
+        ),
+        (
+            {"individual": None, "shared": None, "fallback": {"src": "/home/themylogin/Dev/.vm-herd/truenas-fallback"}},
+            None,
+            {"src": "/home/themylogin/Dev/.vm-herd/truenas-fallback"},
+        ),
     ],
 )
-def test_mount_sends_the_individual_overlay_of_the_organization(
-    database_path: str, overlay: dict[str, object], sent: OverlayJson | None
+def test_mount_sends_the_individual_overlay_and_the_fallback_of_the_organization(
+    database_path: str, overlay: dict[str, object], sent: OverlayJson | None, sent_fallback: FallbackJson | None
 ) -> None:
     add_organization(database_path, *TRUENAS, json.dumps(overlay))
     add_vms(database_path, 1, "192.168.0.254")
@@ -697,7 +832,26 @@ def test_mount_sends_the_individual_overlay_of_the_organization(
 
     assert fs.calls == [("cattle", "/srv/vm-herd/workdir/truenas/192.168.0.254", "/home/themylogin/Dev/truenas")]
     assert fs.overlays == [sent]
+    assert fs.fallbacks == [sent_fallback]
     assert fs.bind_calls == []
+
+
+def test_mount_with_a_missing_fallback_store_reports_the_daemon_error(database_path: str) -> None:
+    overlay = {"individual": None, "shared": None, "fallback": {"src": "/home/themylogin/Dev/.vm-herd/gone"}}
+    add_organization(database_path, *TRUENAS, json.dumps(overlay))
+    add_vms(database_path, 1, "192.168.0.254", "192.168.0.253")
+    fs = FakeVmHerdFs()
+    fs.items = [cattle_mount("/srv/vm-herd/workdir/truenas/192.168.0.254")]
+    with client(database_path, {}, fs, FakeVmHerdVm()) as test_client:
+        fs.error = JsonRpcError("fallback.src: /home/themylogin/Dev/.vm-herd/gone: not a directory", -32602)
+        with test_client.websocket_connect("/rpc") as socket:
+            call(socket, "mount_vm", {"id": 2})
+            assert socket.receive_json()["error"] == {
+                "code": -32000,
+                "message": "fallback.src: /home/themylogin/Dev/.vm-herd/gone: not a directory",
+            }
+            socket.send_json({"jsonrpc": "2.0", "method": "list_vms", "id": 2})
+            assert [vm["mounted"] for vm in socket.receive_json()["result"]] == [True, False]
 
 
 def test_failed_mount_reports_the_daemon_error_and_keeps_the_state(database_path: str) -> None:
@@ -1014,6 +1168,7 @@ def test_delete_of_a_mounted_pet_replaces_the_view_unmounts_and_keeps_the_direct
             "type": "pet",
             "src": "/srv/vm-herd/workdir/personal/workstation",
             "overlay": None,
+            "fallback": None,
             "dst": "/home/themylogin/Dev/workstation",
             "squash": {"uid": 1000, "gid": 1000},
         }
@@ -1173,18 +1328,63 @@ def test_failed_unbind_step_keeps_the_vm_and_the_directory_and_the_next_delete_f
     assert not os.path.exists(directory)
 
 
-def test_pet_delete_lists_no_binds(database_path: str) -> None:
+def test_delete_of_a_bound_pet_unmounts_unbinds_and_keeps_the_directory(database_path: str) -> None:
+    add_organization(database_path, *TRUENAS)
+    add_organization(database_path, *PERSONAL)
+    add_vms(database_path, 2, "workstation")
+    directory = make_workdir(database_path, "personal", "workstation")
+    fs = FakeVmHerdFs()
+    fs.items = [
+        {
+            "type": "pet",
+            "src": "/srv/vm-herd/workdir/personal/workstation",
+            "overlay": None,
+            "fallback": None,
+            "dst": "/home/themylogin/Dev/workstation",
+            "squash": {"uid": 1000, "gid": 1000},
+        }
+    ]
+    fs.binds_list = [
+        {"src": "/home/themylogin/Dev/personal-skills", "dst": "/srv/vm-herd/workdir/personal/workstation"}
+    ]
+    with client(database_path, {}, fs, running("personal-workstation")) as test_client:
+        with test_client.websocket_connect("/rpc") as socket:
+            call(socket, "delete_vm", {"id": 1})
+            assert response(socket)["result"] is None
+
+    assert fs.umounts == ["/home/themylogin/Dev/workstation"]
+    assert fs.unbinds == ["/srv/vm-herd/workdir/personal/workstation"]
+    assert os.path.isdir(directory)
+
+
+def test_pet_delete_without_a_bind_sends_no_unbind(database_path: str) -> None:
     add_organization(database_path, *TRUENAS)
     add_organization(database_path, *PERSONAL)
     add_vms(database_path, 2, "workstation")
     fs = FakeVmHerdFs()
-    fs.binds_error = JsonRpcError("binds must not be called")
     with client(database_path, {}, fs, running("personal-workstation")) as test_client:
         with test_client.websocket_connect("/rpc") as socket:
             call(socket, "delete_vm", {"id": 1})
             assert response(socket)["result"] is None
 
     assert fs.unbinds == []
+
+
+def test_failed_unbind_of_a_pet_keeps_the_vm(database_path: str) -> None:
+    add_organization(database_path, *TRUENAS)
+    add_organization(database_path, *PERSONAL)
+    add_vms(database_path, 2, "workstation")
+    fs = FakeVmHerdFs()
+    fs.binds_list = [
+        {"src": "/home/themylogin/Dev/personal-skills", "dst": "/srv/vm-herd/workdir/personal/workstation"}
+    ]
+    fs.unbind_error = JsonRpcError("unbind: EINVAL")
+    with client(database_path, {}, fs, running("personal-workstation")) as test_client:
+        with test_client.websocket_connect("/rpc") as socket:
+            call(socket, "delete_vm", {"id": 1})
+            assert response(socket)["error"] == {"code": -32000, "message": "unbind: EINVAL"}
+            socket.send_json({"jsonrpc": "2.0", "method": "list_vms", "id": 2})
+            assert [item["name"] for item in response(socket)["result"]] == ["workstation"]
 
 
 def test_delete_without_a_work_directory_succeeds(database_path: str) -> None:
@@ -1255,6 +1455,7 @@ def test_pet_delete_after_a_failed_umount_only_unmounts(database_path: str) -> N
             "type": "cattle",
             "src": "/srv/vm-herd/workdir/personal/workstation",
             "overlay": None,
+            "fallback": None,
             "dst": "/home/themylogin/Dev/workstation",
             "squash": {"uid": 1000, "gid": 1000},
         }

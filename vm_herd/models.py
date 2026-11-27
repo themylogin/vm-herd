@@ -17,6 +17,7 @@ class Organization(Base):
     template: Mapped[str]
     dst: Mapped[str]
     overlay: Mapped[str | None] = mapped_column(Text)
+    active: Mapped[bool] = mapped_column(default=False)
 
 
 class Vm(Base):
@@ -32,3 +33,4 @@ class Vm(Base):
     workdir: Mapped[str]
     provision_state: Mapped[str | None]
     provision_output: Mapped[str] = mapped_column(Text)
+    active: Mapped[bool] = mapped_column(default=False)
