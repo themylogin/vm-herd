@@ -5,7 +5,7 @@ import time
 from typing import Any, Literal
 
 import httpx2
-from playwright.sync_api import Browser, Locator, Page, Response, WebSocket, WebSocketRoute, expect
+from playwright.sync_api import Browser, Locator, Page, Request, Response, WebSocket, WebSocketRoute, expect
 import pytest
 from websockets.sync.client import connect
 
@@ -152,6 +152,19 @@ def test_rename_through_the_context_menu_persists(page: Page) -> None:
     open_page(page)
 
     rename_first_tab(page, "build box")
+    page.keyboard.press("Enter")
+
+    expect(vm_tabs(page)).to_have_text(["build box", "172.30.0.12"])
+    page.reload()
+    expect(vm_tabs(page)).to_have_text(["build box", "172.30.0.12"])
+
+
+def test_double_click_renames_a_tab(page: Page) -> None:
+    open_page(page)
+
+    vm_tabs(page).first.dblclick()
+    expect(page.get_by_role("textbox")).to_be_focused()
+    page.get_by_role("textbox").fill("build box")
     page.keyboard.press("Enter")
 
     expect(vm_tabs(page)).to_have_text(["build box", "172.30.0.12"])
@@ -325,6 +338,19 @@ def test_mount_from_the_menu_moves_the_storage_icon(page: Page) -> None:
         }
     ]
 
+    expect(vm_tabs(page).first.get_by_label("Mounted")).to_have_class(re.compile("text-orange-500"))
+    vm_tabs(page).first.click(button="right")
+    mounted = page.get_by_role("menuitem", name="Mounted")
+    expect(menu_items(page).first).to_have_text("Mounted")
+    expect(page.get_by_role("menuitem", name="Mount", exact=True)).to_have_count(0)
+    expect(mounted).to_have_class(re.compile(r"(^| )text-green-600( |$)"))
+    green = mounted.evaluate("item => getComputedStyle(item).color")
+    mounted.hover()
+    expect(mounted).to_have_css("color", green)
+    expect(mounted.locator("svg")).to_have_css("color", green)
+    mounted.click()
+    assert len([request for request in daemon_requests() if request["method"] == "mount"]) == 1
+
     vm_tabs(page).nth(1).click(button="right")
     page.get_by_role("menuitem", name="Mount").click()
 
@@ -419,7 +445,7 @@ def test_create_sends_the_fields_and_starts_the_new_vm(page: Page) -> None:
 
     expect(page.get_by_role("dialog")).to_have_count(0)
     created = vm_tabs(page).filter(has_text="sized-box")
-    expect(created.get_by_label("Idle")).to_be_visible()
+    expect(created.get_by_label("Waiting")).to_have_class(re.compile("text-purple-600"))
     assert [r["params"] for r in vm_daemon_requests() if r["method"] == "start_vm"] == [{"name": "four-sized-box"}]
     assert [request["params"] for request in vm_daemon_requests() if request["method"] == "create_vm"] == [
         {
@@ -504,7 +530,7 @@ def test_stop_and_start_from_the_menu(page: Page) -> None:
 
     page.get_by_role("menuitem", name="Start").click()
 
-    expect(first.get_by_label("Idle")).to_be_visible()
+    expect(first.get_by_label("Waiting")).to_have_class(re.compile("text-purple-600"))
     assert [r["params"] for r in vm_daemon_requests() if r["method"] == "start_vm"] == [{"name": "one-172.30.0.11"}]
 
 
@@ -597,7 +623,7 @@ def test_started_vm_waits_for_its_ip_and_then_shows_it(page: Page) -> None:
     page.keyboard.press("Escape")
 
     choose_menu_item(tab, page, "Start")
-    expect(tab.get_by_label("Idle")).to_be_visible()
+    expect(tab.get_by_label("Waiting")).to_have_class(re.compile("text-purple-600"))
     tab.click(button="right")
 
     expect(menu(page).get_by_text("Waiting for IP")).to_be_visible()
@@ -656,6 +682,143 @@ def test_first_ip_provisions_the_vm_and_the_dialog_shows_the_output(page: Page) 
     dialog.get_by_role("button", name="Close").click()
 
     expect(dialog).to_have_count(0)
+
+
+def test_vm_waits_until_its_provision_ends(page: Page) -> None:
+    tab = start_and_resolve(page, "wait-box", "172.30.0.13")
+
+    expect(provision_item(page)).to_have_text("Provisioning")
+    page.keyboard.press("Escape")
+
+    expect(tab.get_by_label("Waiting")).to_be_visible()
+    expect(tab.get_by_label("Idle")).to_be_visible(timeout=20000)
+
+
+def workspace_loads(page: Page) -> list[str]:
+    loads: list[str] = []
+
+    def record(request: Request) -> None:
+        if request.url == "http://172.30.0.13:3080/workspace":
+            loads.append(request.url)
+
+    page.on("request", record)
+    return loads
+
+
+def wait_for_loads(page: Page, loads: list[str], count: int) -> None:
+    deadline = time.monotonic() + 5
+    while len(loads) < count and time.monotonic() < deadline:
+        page.wait_for_timeout(100)
+    page.wait_for_timeout(500)
+    assert len(loads) == count
+
+
+def resolve_current(page: Page, name: str) -> Locator:
+    ensure_vm(4, name)
+    open_page(page)
+    organization_tabs(page).nth(3).click()
+    tab = vm_tabs(page).filter(has_text=name)
+    tab.click()
+    return tab
+
+
+def resolve(page: Page, tab: Locator, name: str) -> None:
+    choose_menu_item(tab, page, "Start")
+    wait_for_vm_ip_request(f"four-{name}")
+    set_vm_daemon(ips={f"four-{name}": "172.30.0.13"})
+    tab.click(button="right")
+    expect(provision_item(page)).to_have_text("Provisioned", timeout=20000)
+
+
+def test_first_provision_reloads_the_current_iframe_once(page: Page) -> None:
+    tab = resolve_current(page, "reload-box")
+    loads = workspace_loads(page)
+
+    resolve(page, tab, "reload-box")
+
+    wait_for_loads(page, loads, 2)
+    provision_item(page).click()
+    dialog = page.get_by_role("dialog")
+    dialog.get_by_role("button", name="Provision again").click()
+    expect(dialog.get_by_role("heading")).to_have_text("reload-box: Provisioned", timeout=20000)
+    wait_for_loads(page, loads, 2)
+
+
+def test_first_provision_of_a_hidden_vm_reloads_no_iframe(page: Page) -> None:
+    ensure_vm(4, "hidden-box")
+    tab = resolve_current(page, "visible-box")
+    loads = workspace_loads(page)
+    resolve(page, tab, "visible-box")
+    wait_for_loads(page, loads, 2)
+    page.keyboard.press("Escape")
+
+    resolve(page, vm_tabs(page).filter(has_text="hidden-box"), "hidden-box")
+    page.keyboard.press("Escape")
+
+    expect(tab).to_have_attribute("aria-selected", "true")
+    wait_for_loads(page, loads, 2)
+
+
+def menu_items(page: Page) -> Locator:
+    return menu(page).get_by_role("menuitem")
+
+
+def test_menu_items_follow_the_order_with_icons(page: Page) -> None:
+    tab = start_and_resolve(page, "order-box", "172.30.0.13")
+    expect(provision_item(page)).to_have_text("Provisioned", timeout=20000)
+
+    expect(menu(page)).to_contain_text(re.compile("^172.30.0.13"))
+    expect(menu_items(page)).to_have_text(["Mount", "Stop", "Provisioned", "Rename", "Delete"])
+    for name in ["Mount", "Stop", "Rename", "Delete"]:
+        expect(menu(page).get_by_role("menuitem", name=name).locator("svg")).to_have_count(1)
+    delete = menu(page).get_by_role("menuitem", name="Delete")
+    expect(delete).to_have_attribute("data-variant", "destructive")
+    red = delete.evaluate("item => getComputedStyle(item).color")
+    assert delete.locator("svg").evaluate("icon => getComputedStyle(icon).color") == red
+    assert menu(page).get_by_role("menuitem", name="Rename").evaluate("item => getComputedStyle(item).color") != red
+
+    page.get_by_role("menuitem", name="Stop").click()
+    expect(tab.get_by_label("Stopped")).to_be_visible()
+    tab.click(button="right")
+    expect(menu_items(page)).to_have_text(["Mount", "Start", "Rename", "Delete"])
+
+
+def test_pet_menu_has_stop_rename_and_delete(page: Page) -> None:
+    open_page(page)
+    organization_tabs(page).nth(1).click()
+
+    vm_tabs(page).first.click(button="right")
+
+    expect(menu_items(page)).to_have_text(["Stop", "Rename", "Delete"])
+
+
+def test_menu_of_a_stopped_vm_has_icons(page: Page) -> None:
+    tab = resolve_current(page, "icon-box")
+
+    tab.click(button="right")
+
+    expect(menu_items(page)).to_have_text(["Mount", "Start", "Rename", "Delete"])
+    for name in ["Mount", "Start", "Rename", "Delete"]:
+        expect(menu(page).get_by_role("menuitem", name=name).locator("svg")).to_have_count(1)
+
+
+def test_tab_bar_shows_the_ip_of_the_current_vm(page: Page) -> None:
+    open_page(page)
+
+    expect(page.get_by_label("IP", exact=True)).to_have_text("172.30.0.11")
+    vm_tabs(page).nth(1).click()
+    expect(page.get_by_label("IP", exact=True)).to_have_text("172.30.0.12")
+
+
+def test_tab_bar_shows_the_ip_once_it_arrives(page: Page) -> None:
+    tab = resolve_current(page, "bar-box")
+    expect(page.get_by_label("IP", exact=True)).to_have_count(0)
+
+    choose_menu_item(tab, page, "Start")
+    wait_for_vm_ip_request("four-bar-box")
+    set_vm_daemon(ips={"four-bar-box": "172.30.0.13"})
+
+    expect(page.get_by_label("IP", exact=True)).to_have_text("172.30.0.13", timeout=10000)
 
 
 def test_failed_provision_runs_again_from_the_dialog_and_reaches_another_browser(page: Page, browser: Browser) -> None:

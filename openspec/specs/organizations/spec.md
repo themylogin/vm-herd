@@ -18,7 +18,7 @@ Defines where vm-herd keeps its data, how the organizations are configured and v
 - **THEN** the backend does not start, and the error names `DATA_DIR`
 
 ### Requirement: Config file format
-`config.yaml` SHALL have one key `organizations`. It maps each organization name to `title`, `type`, `template`, `dst` and an optional `overlay`. `type` SHALL be `cattle` or `pet`. `template` SHALL be a glob over daemon template names, in the style of `fnmatch`: `*` matches any text, `?` one character. `title`, `type`, `template` and `dst` SHALL be required, non-empty strings. `overlay` SHALL have an optional `individual` with `src` and `directories`, and an optional `shared` with `src`. vm-herd sends `individual` with each mount and `shared` with the bind of each new VM.
+`config.yaml` SHALL have one key `organizations`. It maps each organization name to `title`, `type`, `template`, `dst` and an optional `overlay`. `type` SHALL be `cattle` or `pet`. `title`, `type`, `template` and `dst` SHALL be required, non-empty strings. `overlay` SHALL have an optional `individual` with `src` and `directories`, and an optional `shared` with `src`. vm-herd sends `individual` with each mount and `shared` with the bind of each new VM.
 
 #### Scenario: Example file
 - **GIVEN** `config.yaml` is
@@ -55,7 +55,7 @@ Defines where vm-herd keeps its data, how the organizations are configured and v
 - **THEN** only `Ubuntu-CLI` is a template of `personal`
 
 ### Requirement: Config validation
-The backend SHALL validate `config.yaml` on start and SHALL not start when the file is invalid. The error SHALL name the problem. A file is invalid when it has no organization, an unknown key, a duplicate organization name, or an unknown `type`. It is also invalid when `dst` is not an absolute path, contains a NUL byte, or is a `pet` `dst` without `%s`. It is also invalid when a `pet` has an `overlay`, when an overlay `src` is not an absolute path, or when `directories` is empty or holds a name with `/`. The backend SHALL not check that `dst` or an overlay `src` exists.
+The backend SHALL validate `config.yaml` on start and SHALL not start when the file is invalid. The error SHALL name the problem. A file is invalid when it has no organization, an unknown key, a duplicate organization name, or an unknown `type`. It is also invalid when `dst` is not an absolute path, contains a NUL byte, or is a `pet` `dst` without `%s`. The backend SHALL not check that `dst` or an overlay `src` exists.
 
 #### Scenario: No organization
 - **WHEN** `config.yaml` has `organizations: {}`
@@ -90,7 +90,7 @@ The backend SHALL validate `config.yaml` on start and SHALL not start when the f
 - **THEN** the backend does not start
 
 ### Requirement: Organization table sync
-On each start, the backend SHALL store every organization of `config.yaml` in the `organization` table with `name`, `title`, `order`, `type`, `template`, `dst` and `overlay`. `overlay` SHALL be the overlay of the file as JSON, or `NULL` when the file has none. A known name SHALL keep its `id` and its `order`. Its `title`, `type`, `template`, `dst` and `overlay` SHALL follow the file. A new name SHALL get an `order` after the highest `order` in the table, in file order. A row whose name is no longer in the file SHALL stay unchanged.
+On each start, the backend SHALL store every organization of `config.yaml` in the `organization` table with `name`, `title`, `order`, `type`, `template`, `dst` and `overlay`. `overlay` SHALL be the overlay of the file as JSON, or `NULL` when the file has none. A known name SHALL keep its `id`. Its `title`, `type`, `template`, `dst` and `overlay` SHALL follow the file. A row whose name is no longer in the file SHALL stay unchanged.
 
 #### Scenario: New organization
 - **GIVEN** the table has `truenas` with id 1 and order 0
@@ -166,3 +166,31 @@ Each VM SHALL have an `order` within its organization. A new VM SHALL get an `or
 - **GIVEN** a database without `vm.order` where `truenas` has VMs 1 and 3, and `personal` has VM 2
 - **WHEN** the migrations run
 - **THEN** VM 1 has order 0, VM 3 has order 1, and VM 2 has order 0
+
+### Requirement: Template glob
+`template` SHALL be a glob over daemon template names, in the style of `fnmatch`: `*` matches any text, `?` one character.
+
+#### Scenario: One-character wildcard
+- **GIVEN** `truenas` has `template: "TrueNAS-25.?"`
+- **WHEN** the daemon lists `TrueNAS-25.1` and `TrueNAS-25.10`
+- **THEN** only `TrueNAS-25.1` is a template of `truenas`
+
+### Requirement: Overlay validation
+The backend SHALL not start when a `pet` organization has an `overlay`. It SHALL also not start when an overlay `src` is not an absolute path, or when `directories` is empty or holds a name with `/`. The error SHALL name the problem.
+
+#### Scenario: Empty directories
+- **WHEN** `truenas` has `overlay: {individual: {src: /home/themylogin/Dev/.vm-herd/truenas/overlay, directories: []}}`
+- **THEN** the backend does not start, and the error names `directories`
+
+#### Scenario: Directory name with a slash
+- **WHEN** `truenas` has `overlay: {individual: {src: /home/themylogin/Dev/.vm-herd/truenas/overlay, directories: [".idea/x"]}}`
+- **THEN** the backend does not start
+
+### Requirement: Organization order on sync
+On each start, a known organization SHALL keep its `order`. A new organization SHALL get an `order` after the highest `order` in the table. Several new organizations SHALL get their orders in file order.
+
+#### Scenario: Two new organizations
+- **GIVEN** the table has `truenas` with `order` 0
+- **AND** `config.yaml` lists `truenas`, `personal` and `lab` in this order
+- **WHEN** the backend starts
+- **THEN** `personal` has `order` 1 and `lab` has `order` 2

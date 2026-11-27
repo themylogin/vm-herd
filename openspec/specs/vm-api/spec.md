@@ -101,7 +101,7 @@ The method `list_organizations` SHALL return every row of the `organization` tab
 - **THEN** the result is `[{"id": 1, "name": "truenas", "title": "TrueNAS", "type": "cattle", "template": "TrueNAS-*"}, {"id": 2, "name": "personal", "title": "Personal", "type": "pet", "template": "Ubuntu-CLI"}]`
 
 ### Requirement: Create VM
-The method `create_vm` with params `organization_id`, `name`, `template`, `cpus`, `memory`, `disks` and `disk_size` SHALL add a VM with `title` equal to `name` and `ip` `null`, create its work directory, bind the shared store when the organization has `overlay.shared`, create its machine at the daemon, and send `vm_created`. For a `pet` organization it SHALL then mount the VM. It SHALL then start the machine. On success it SHALL return the VM in the `list_vms` item shape with `running` `true` and `ip_pending` `true`. When the bind or the machine creation fails, it SHALL answer with error code `-32000` and the daemon's message, and the VM SHALL not exist. When the mount fails, it SHALL answer with error code `-32000` and the daemon's message, the VM SHALL stay, and the machine SHALL not be started. When the start fails, it SHALL answer with error code `-32000` and the daemon's message, and the VM SHALL stay with `running` `false`.
+The method `create_vm` with params `organization_id`, `name`, `template`, `cpus`, `memory`, `disks` and `disk_size` SHALL add a VM with `title` equal to `name` and `ip` `null`, create its work directory, bind the shared store when the organization has `overlay.shared`, create its machine at the daemon, and send `vm_created`. For a `pet` organization it SHALL then mount the VM. It SHALL then start the machine.
 
 #### Scenario: Create a cattle VM
 - **GIVEN** organization 1 is `truenas` with `type` `cattle`, `template` `TrueNAS-*` and no VMs
@@ -318,7 +318,7 @@ The backend SHALL send the notification `provision_output` to every connected cl
 - **THEN** both clients receive `{"jsonrpc": "2.0", "method": "provision_output", "params": {"id": 1, "text": "<the new output>"}}` where the text contains `TASK [Mount the work directory]`
 
 ### Requirement: Delete VM
-The method `delete_vm` with param `id` SHALL destroy the machine of that VM, unmount its work directory when the daemon shows it, unbind and then remove the work directory of a `cattle` VM, delete the row, and return `null`. When a step fails, it SHALL answer with error code `-32000` and the message of the failure, and the row SHALL stay. A later `delete_vm` for the same `id` SHALL run every step again; a step whose work is already done SHALL succeed. For an `id` that is not in the table it SHALL return `null`.
+The method `delete_vm` with param `id` SHALL destroy the machine of that VM, unmount its work directory when the daemon shows it, unbind and then remove the work directory of a `cattle` VM, delete the row, and return `null`. When a step fails, it SHALL answer with error code `-32000` and the message of the failure, and the row SHALL stay. For an `id` that is not in the table it SHALL return `null`.
 
 #### Scenario: Delete
 - **GIVEN** VM 1 is `box` in the `cattle` organization `truenas`, and the daemons answer `destroy_vm` and `umount` with `null`
@@ -419,3 +419,30 @@ After `reorder_organizations` succeeds, the backend SHALL send `organizations_re
 - **GIVEN** two clients are connected
 - **WHEN** one client calls `reorder_organizations` with `{"ids": [1]}` and the table has two organizations
 - **THEN** no client receives `organizations_reordered`
+
+### Requirement: Create VM result
+On success, `create_vm` SHALL return the VM in the `list_vms` item shape with `running` `true` and `ip_pending` `true`.
+
+#### Scenario: Create a pet VM
+- **GIVEN** organization 2 is `personal` with `type` `pet` and `template` `Ubuntu-CLI`
+- **AND** the daemon lists `Ubuntu-CLI` and answers `create_vm` with its item and `start_vm` with `null`
+- **WHEN** a client calls `create_vm` for `workstation` in organization 2 with `"template": "Ubuntu-CLI"`
+- **THEN** the result has `"name": "workstation"`, `"running": true` and `"ip_pending": true`
+
+### Requirement: Create VM errors
+When the bind or the machine creation fails, `create_vm` SHALL answer with error code `-32000` and the daemon's message, and the VM SHALL not exist. When the mount fails, it SHALL answer the same way, the VM SHALL stay, and the machine SHALL not be started. When the start fails, it SHALL answer the same way, and the VM SHALL stay with `running` `false`.
+
+#### Scenario: Daemon unreachable
+- **GIVEN** nothing listens on `VM_HERD_VM_URL`
+- **WHEN** a client calls `create_vm` for `suspicious-cartwright` in organization 1
+- **THEN** the backend answers with error code `-32000` and a message that names the connection failure
+- **AND** a later `list_vms` has no `suspicious-cartwright`
+
+### Requirement: Delete VM retry
+A later `delete_vm` for the same `id` SHALL run every step again. A step whose work is already done SHALL succeed.
+
+#### Scenario: Machine already gone
+- **GIVEN** VM 1 is `box` of `truenas`, and the daemon answers `destroy_vm` for `truenas-box` with error `-32602`
+- **WHEN** a client calls `delete_vm` with `{"id": 1}`
+- **THEN** the result is `null`
+- **AND** a later `list_vms` has no `box`

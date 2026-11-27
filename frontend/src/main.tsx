@@ -1,4 +1,16 @@
-import { CircleCheck, CircleX, HardDrive, LoaderCircle, Plus, Power, RefreshCw } from "lucide-react"
+import {
+  CircleCheck,
+  CircleX,
+  HardDrive,
+  LoaderCircle,
+  Pencil,
+  Play,
+  Plus,
+  Power,
+  RefreshCw,
+  Square,
+  Trash2,
+} from "lucide-react"
 import { Reorder } from "motion/react"
 import { FormEvent, useEffect, useRef, useState, useSyncExternalStore } from "react"
 import { createRoot } from "react-dom/client"
@@ -92,12 +104,25 @@ const tabList = "flex h-9 w-full items-center justify-start px-2 pt-[3px]"
 const tab =
   "relative inline-flex h-full cursor-pointer items-center justify-center gap-1.5 rounded-t-lg border border-transparent px-3 py-1 text-sm font-medium whitespace-nowrap transition-colors select-none [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4"
 
-function Indicator({ busy, running, pending }: { busy: boolean; running: boolean; pending: boolean }) {
+function Indicator({
+  busy,
+  running,
+  pending,
+  waiting,
+}: {
+  busy: boolean
+  running: boolean
+  pending: boolean
+  waiting: boolean
+}) {
   if (pending) {
     return <LoaderCircle aria-label="Pending" className="animate-spin text-red-600" />
   }
   if (!running) {
     return <Power aria-label="Stopped" className="text-neutral-400" />
+  }
+  if (waiting) {
+    return <LoaderCircle aria-label="Waiting" className="animate-spin text-purple-600" />
   }
   if (busy) {
     return <LoaderCircle aria-label="Busy" className="animate-spin" />
@@ -151,7 +176,9 @@ function App() {
   const [deleting, setDeleting] = useState<Vm>()
   const [organizationDraft, setOrganizationDraft] = useState<number[]>()
   const [vmDraft, setVmDraft] = useState<number[]>()
+  const [reloads, setReloads] = useState<Record<number, number>>({})
   const dragged = useRef(false)
+  const provisionedIds = useRef(new Set(vms.get().filter((vm) => vm.provision === "done").map((vm) => vm.id)))
   const screen = useRef<HTMLPreElement>(null)
   const ownVms = list.filter((vm) => String(vm.organization_id) === organizationId)
   const remembered = currentVms[organizationId]
@@ -163,12 +190,24 @@ function App() {
   const chosen = templates.find((item) => item.name === template)
   const provisioned = list.find((vm) => vm.id === provisioning)
   const provisionState = provisioned?.provision ?? null
+  const currentIp = ownVms.find((vm) => String(vm.id) === current)?.ip
 
   useEffect(() => {
     if (provisioning !== undefined && provisionState !== "running") {
       loadOutput(provisioning)
     }
   }, [provisioning, provisionState])
+
+  useEffect(() => {
+    for (const vm of list) {
+      if (vm.provision === "done" && !provisionedIds.current.has(vm.id)) {
+        provisionedIds.current.add(vm.id)
+        if (String(vm.id) === current) {
+          setReloads((counts) => ({ ...counts, [vm.id]: (counts[vm.id] ?? 0) + 1 }))
+        }
+      }
+    }
+  }, [list])
 
   useEffect(() => {
     if (screen.current) {
@@ -333,6 +372,7 @@ function App() {
                     busy={list.some((vm) => vm.organization_id === organization.id && vm.busy)}
                     running
                     pending={false}
+                    waiting={false}
                   />
                   {organization.title}
                 </div>
@@ -397,10 +437,16 @@ function App() {
                           aria-selected={String(vm.id) === current}
                           onPointerDown={() => (dragged.current = false)}
                           onClick={() => clickUnlessDragged(() => selectVm(String(vm.id)))}
+                          onDoubleClick={() => setRenaming(vm.id)}
                           className={`${tab} text-neutral-600 aria-[selected=false]:hover:bg-[#a8c7fa] aria-[selected=false]:hover:text-foreground data-[state=open]:bg-[#a8c7fa] aria-selected:bg-[#f5f5f5] aria-selected:text-foreground`}
                         >
-                          <Indicator busy={vm.busy} running={vm.running} pending={pending.includes(vm.id)} />
-                          {vm.mounted && <HardDrive aria-label="Mounted" />}
+                          <Indicator
+                            busy={vm.busy}
+                            running={vm.running}
+                            pending={pending.includes(vm.id)}
+                            waiting={vm.ip_pending || vm.provision === "running"}
+                          />
+                          {vm.mounted && <HardDrive aria-label="Mounted" className="text-orange-500" />}
                           {vm.title}
                         </div>
                       </ContextMenuTrigger>
@@ -409,22 +455,43 @@ function App() {
                           {vm.ip_pending && <LoaderCircle aria-label="Resolving" className="size-4 animate-spin" />}
                           {vm.ip ?? (vm.ip_pending ? "Waiting for IP" : "Unknown IP")}
                         </ContextMenuLabel>
-                        {vm.provision !== null && (
+                        {cattle && !vm.mounted && (
+                          <ContextMenuItem onSelect={() => act("mount_vm", { id: vm.id })}>
+                            <HardDrive />
+                            Mount
+                          </ContextMenuItem>
+                        )}
+                        {cattle && vm.mounted && (
+                          <ContextMenuItem className="text-green-600 focus:text-green-600">
+                            <HardDrive className="text-green-600" />
+                            Mounted
+                          </ContextMenuItem>
+                        )}
+                        {vm.running ? (
+                          <ContextMenuItem onSelect={() => power("stop_vm", vm.id)}>
+                            <Square />
+                            Stop
+                          </ContextMenuItem>
+                        ) : (
+                          <ContextMenuItem onSelect={() => power("start_vm", vm.id)}>
+                            <Play />
+                            Start
+                          </ContextMenuItem>
+                        )}
+                        {vm.running && vm.provision !== null && (
                           <ContextMenuItem onSelect={() => openProvision(vm.id)}>
                             <ProvisionIcon state={vm.provision} />
                             {provisionLabel(vm.provision)}
                           </ContextMenuItem>
                         )}
-                        <ContextMenuItem onSelect={() => setRenaming(vm.id)}>Rename</ContextMenuItem>
-                        {cattle && (
-                          <ContextMenuItem onSelect={() => act("mount_vm", { id: vm.id })}>Mount</ContextMenuItem>
-                        )}
-                        {vm.running ? (
-                          <ContextMenuItem onSelect={() => power("stop_vm", vm.id)}>Stop</ContextMenuItem>
-                        ) : (
-                          <ContextMenuItem onSelect={() => power("start_vm", vm.id)}>Start</ContextMenuItem>
-                        )}
-                        <ContextMenuItem onSelect={() => setDeleting(vm)}>Delete</ContextMenuItem>
+                        <ContextMenuItem onSelect={() => setRenaming(vm.id)}>
+                          <Pencil />
+                          Rename
+                        </ContextMenuItem>
+                        <ContextMenuItem variant="destructive" onSelect={() => setDeleting(vm)}>
+                          <Trash2 />
+                          Delete
+                        </ContextMenuItem>
                       </ContextMenuContent>
                     </ContextMenu>
                   </Reorder.Item>
@@ -439,6 +506,11 @@ function App() {
           >
             <Plus className="size-4" />
           </button>
+          {currentIp && (
+            <span aria-label="IP" className="ml-auto px-2 text-sm text-neutral-600">
+              {currentIp}
+            </span>
+          )}
         </Reorder.Group>
         {/* Panes keep id order: a reorder that moved an iframe in the DOM would reload it. */}
         {[...list]
@@ -446,7 +518,9 @@ function App() {
           .filter((vm) => visited.includes(String(vm.id)))
           .map((vm) => (
             <div key={vm.id} role="tabpanel" hidden={String(vm.id) !== current} className="flex-1">
-              {vm.ip !== null && <iframe src={`http://${vm.ip}:3080/workspace`} className="size-full" />}
+              {vm.ip !== null && (
+                <iframe key={reloads[vm.id] ?? 0} src={`http://${vm.ip}:3080/workspace`} className="size-full" />
+              )}
             </div>
           ))}
       </div>
