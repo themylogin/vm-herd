@@ -8,6 +8,7 @@ dependencies = [
     "ansible",
     "httpx2",
     "jsonrpcserver",
+    "mcp",
     "pydantic",
     "pyyaml",
     "sqlalchemy[asyncio]",
@@ -47,6 +48,10 @@ force-sort-within-sections = true
 [tool.mypy]
 strict = true
 files = ["vm_herd", "migrations", "tests"]
+
+[[tool.mypy.overrides]]
+module = ["oslash.*"]
+ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 pythonpath = ["."]

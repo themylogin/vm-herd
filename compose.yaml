@@ -13,6 +13,7 @@ services:
     build: *runtime
     environment:
       CODEG_BEARER: ${CODEG_BEARER:?}
+      MCP_BEARER: ${MCP_BEARER:?}
       DATA_DIR: ${DATA_DIR:?}
       VM_HERD_FS_URL: ${VM_HERD_FS_URL:?}
       VM_HERD_VM_URL: ${VM_HERD_VM_URL:?}

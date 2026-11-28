@@ -1,15 +1,22 @@
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
+import hmac
 
 from jsonrpcserver import async_dispatch
+from mcp.server.transport_security import TransportSecuritySettings
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from starlette.applications import Starlette
-from starlette.routing import WebSocketRoute
+from starlette.datastructures import Headers
+from starlette.responses import PlainTextResponse
+from starlette.routing import Mount, WebSocketRoute
+from starlette.types import Receive, Scope, Send
 from starlette.websockets import WebSocket
 
 from vm_herd import activity, api, ips, machines, mounts, provision
+from vm_herd.codeg import Codeg
 from vm_herd.context import AnsibleConfig, Context
+from vm_herd.mcp import create_mcp
 from vm_herd.vm_herd_fs import VmHerdFs
 from vm_herd.vm_herd_vm import VmHerdVm
 
@@ -22,16 +29,30 @@ def create_app(
     vm: VmHerdVm,
     fetch_statuses: activity.FetchStatuses,
     ansible: AnsibleConfig,
+    codeg_for: Callable[[str], Codeg],
+    mcp_bearer: str,
 ) -> Starlette:
     engine = create_async_engine(f"sqlite+aiosqlite:///{database_path}")
     context = Context(async_sessionmaker(engine, expire_on_commit=False), data_dir, workdir, fs, vm, ansible)
+    mcp = create_mcp(context, codeg_for)
+    # nginx sits in front and clients reach it by IP, so a Host allowlist would only reject them.
+    mcp_app = mcp.streamable_http_app(
+        transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False)
+    )
+
+    async def authorized_mcp(scope: Scope, receive: Receive, send: Send) -> None:
+        authorization = Headers(scope=scope).get("authorization", "")
+        if not hmac.compare_digest(authorization.encode(), f"Bearer {mcp_bearer}".encode()):
+            await PlainTextResponse("Unauthorized", status_code=401)(scope, receive, send)
+            return
+        await mcp_app(scope, receive, send)
 
     @asynccontextmanager
     async def lifespan(app: Starlette) -> AsyncIterator[None]:
         await provision.fail_interrupted(context)
         await mounts.load_mounted(context)
         await machines.load_running(context)
-        async with asyncio.TaskGroup() as tasks:
+        async with mcp.session_manager.run(), asyncio.TaskGroup() as tasks:
             poller = tasks.create_task(activity.run(context, fetch_statuses))
             resolver = tasks.create_task(ips.run(context))
             yield
@@ -73,4 +94,4 @@ def create_app(
         finally:
             context.sockets.discard(websocket)
 
-    return Starlette(routes=[WebSocketRoute("/rpc", rpc)], lifespan=lifespan)
+    return Starlette(routes=[WebSocketRoute("/rpc", rpc), Mount("/", app=authorized_mcp)], lifespan=lifespan)

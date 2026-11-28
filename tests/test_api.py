@@ -12,7 +12,7 @@ from starlette.testclient import TestClient
 
 from tests.conftest import ANSIBLE, FakeVmHerdFs, FakeVmHerdVm, add_organization, add_vms
 from vm_herd.app import create_app
-from vm_herd.codeg import ConversationStatus
+from vm_herd.codeg import Codeg, ConversationStatus
 from vm_herd.jsonrpc import JsonRpcError
 from vm_herd.models import Vm
 from vm_herd.vm_herd_fs import FallbackJson, MountJson, OverlayJson
@@ -42,7 +42,19 @@ def client(
         return statuses.get(ip, [])
 
     workdir = f"{Path(database_path).parent}/workdir"
-    return TestClient(create_app(database_path, "/srv/vm-herd", workdir, fs, vm, fetch_statuses, ANSIBLE))
+    return TestClient(
+        create_app(
+            database_path,
+            "/srv/vm-herd",
+            workdir,
+            fs,
+            vm,
+            fetch_statuses,
+            ANSIBLE,
+            lambda ip: Codeg(ip, "secret", httpx2.AsyncClient()),
+            "mcp-secret",
+        )
+    )
 
 
 def running(*machines: str) -> FakeVmHerdVm:

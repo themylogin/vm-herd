@@ -42,5 +42,7 @@ app = create_app(
         os.environ["HOST_IP"],
         os.environ["CLAUDE_DIR"],
     ),
+    lambda ip: Codeg(ip, token, http),
+    os.environ["MCP_BEARER"],
 )
 uvicorn.run(app, host="0.0.0.0", port=8000)

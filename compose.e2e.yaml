@@ -15,6 +15,7 @@ services:
       - ./tests/e2e/config.yaml:/data/config.yaml:ro
     environment:
       CODEG_BEARER: e2e-secret
+      MCP_BEARER: e2e-secret
       DATA_DIR: /data
       VM_HERD_FS_URL: http://vm-herd-fs:8742
       VM_HERD_VM_URL: http://vm-herd-vm:8743

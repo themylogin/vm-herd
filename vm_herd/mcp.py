@@ -1,0 +1,330 @@
+import asyncio
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+import time
+from typing import Any, Literal, TypedDict
+
+import httpx2
+from jsonrpcserver import Result
+from jsonrpcserver.result import ErrorResult
+from jsonrpcserver.sentinels import NODATA
+from mcp.server import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
+from oslash.either import Left
+
+from vm_herd import api
+from vm_herd.codeg import Codeg, Conversation, ConversationStatus
+from vm_herd.context import Context, VmJson
+from vm_herd.models import Vm
+
+Model = Literal["opus", "fable", "sonnet", "haiku"]
+Effort = Literal["low", "medium", "high", "xhigh", "max"]
+
+
+class OrganizationItem(TypedDict):
+    id: int
+    name: str
+    title: str
+    type: str
+    template: str
+
+
+class Organizations(TypedDict):
+    organizations: list[OrganizationItem]
+
+
+class Templates(TypedDict):
+    templates: list[api.TemplateJson]
+
+
+class VmItem(TypedDict):
+    id: int
+    organization_id: int
+    name: str
+    title: str
+    ip: str | None
+    running: bool
+    busy: bool
+    provision: str | None
+
+
+class Vms(TypedDict):
+    vms: list[VmItem]
+
+
+class SessionItem(TypedDict):
+    id: int
+    title: str
+    status: ConversationStatus
+    agent_type: str
+    created_at: str
+    updated_at: str
+
+
+class Sessions(TypedDict):
+    sessions: list[SessionItem]
+
+
+class CreatedSession(TypedDict):
+    id: int
+
+
+class SessionStatus(TypedDict):
+    status: ConversationStatus
+    connection: str | None
+    message_count: int
+    pending_tool_calls: int
+    waiting_for_input: bool
+    idle: bool
+    updated_at: str
+
+
+class WaitedSessionStatus(SessionStatus):
+    timed_out: bool
+
+
+class Message(TypedDict):
+    index: int
+    role: str
+    blocks: list[dict[str, object]]
+    timestamp: str
+
+
+class MessageAt(TypedDict):
+    message: Message | None
+    message_count: int
+
+
+def unwrap(result: Result) -> Any:
+    # oslash's Either has no public accessor for the value of either side.
+    if isinstance(result, Left):
+        error: ErrorResult = result._error
+        if error.data is NODATA:
+            raise ToolError(error.message)
+        raise ToolError(str(error.data))
+    return result._value.result
+
+
+def vm_item(vm: VmJson) -> VmItem:
+    return {
+        "id": vm["id"],
+        "organization_id": vm["organization_id"],
+        "name": vm["name"],
+        "title": vm["title"],
+        "ip": vm["ip"],
+        "running": vm["running"],
+        "busy": vm["busy"],
+        "provision": vm["provision"],
+    }
+
+
+@contextmanager
+def codeg_errors() -> Iterator[None]:
+    try:
+        yield
+    except httpx2.HTTPStatusError as error:
+        raise ToolError(f"codeg on {error.request.url.host}: {error.response.text}") from error
+    except httpx2.HTTPError as error:
+        raise ToolError(f"codeg: {error!r}") from error
+
+
+def create_mcp(context: Context, codeg_for: Callable[[str], Codeg], poll_seconds: float = 2) -> MCPServer:
+    mcp = MCPServer("vm-herd")
+
+    async def vm_with_codeg(vm_id: int) -> tuple[Vm, Codeg]:
+        async with context.sessionmaker() as session:
+            vm = await session.get(Vm, vm_id)
+        if vm is None:
+            raise ToolError(f"No VM with id {vm_id}")
+        if vm.ip is None:
+            raise ToolError(f"VM {vm.name!r} has no IP")
+        return vm, codeg_for(vm.ip)
+
+    async def conversation(codeg: Codeg, vm: Vm, session_id: int) -> Conversation:
+        for item in await codeg.list_conversations():
+            if item["id"] == session_id:
+                return item
+        raise ToolError(f"No session {session_id} on VM {vm.name!r}")
+
+    async def connection_of(codeg: Codeg, vm: Vm, item: Conversation) -> str:
+        snapshot = await codeg.snapshot_by_conversation(item["id"])
+        if snapshot is not None:
+            return snapshot.connection_id
+        return await codeg.connect("claude_code", vm.workdir, "bypassPermissions", {}, item["external_id"])
+
+    async def status_of(vm_id: int, session_id: int) -> SessionStatus:
+        vm, codeg = await vm_with_codeg(vm_id)
+        with codeg_errors():
+            item = await conversation(codeg, vm, session_id)
+            snapshot = await codeg.snapshot_by_conversation(session_id)
+            message_count = await codeg.turn_count(session_id, item["folder_id"])
+        connection = None
+        pending_tool_calls = 0
+        waiting_for_input = False
+        if snapshot is not None:
+            connection = snapshot.status
+            pending_tool_calls = snapshot.pending_tool_calls
+            waiting_for_input = snapshot.waiting_for_permission
+        return {
+            "status": item["status"],
+            "connection": connection,
+            "message_count": message_count,
+            "pending_tool_calls": pending_tool_calls,
+            "waiting_for_input": waiting_for_input,
+            "idle": item["status"] != "in_progress" and connection != "prompting" and pending_tool_calls == 0,
+            "updated_at": item["updated_at"],
+        }
+
+    @mcp.tool()
+    async def list_organizations() -> Organizations:
+        """List the organizations of vm-herd."""
+        organizations: list[api.OrganizationJson] = unwrap(await api.list_organizations(context))
+        return {
+            "organizations": [
+                {
+                    "id": organization["id"],
+                    "name": organization["name"],
+                    "title": organization["title"],
+                    "type": organization["type"],
+                    "template": organization["template"],
+                }
+                for organization in organizations
+            ]
+        }
+
+    @mcp.tool()
+    async def list_templates(organization_id: int) -> Templates:
+        """List the VM templates that an organization can use, with their default sizes."""
+        return {"templates": unwrap(await api.list_templates(context, organization_id))}
+
+    @mcp.tool()
+    async def list_vms(organization_id: int | None = None) -> Vms:
+        """List the VMs, of one organization when organization_id is given."""
+        vms: list[VmJson] = unwrap(await api.list_vms(context))
+        return {
+            "vms": [vm_item(vm) for vm in vms if organization_id is None or vm["organization_id"] == organization_id]
+        }
+
+    @mcp.tool()
+    async def create_vm(
+        organization_id: int, name: str, template: str, cpus: int, memory: int, disks: int, disk_size: int
+    ) -> VmItem:
+        """Create a VM from a template and start it. memory is in MB, disk_size in GB."""
+        return vm_item(
+            unwrap(await api.create_vm(context, organization_id, name, template, cpus, memory, disks, disk_size))
+        )
+
+    @mcp.tool()
+    async def list_sessions(vm_id: int) -> Sessions:
+        """List the codeg agent sessions of a VM."""
+        vm, codeg = await vm_with_codeg(vm_id)
+        with codeg_errors():
+            conversations = await codeg.list_conversations()
+        return {
+            "sessions": [
+                {
+                    "id": item["id"],
+                    "title": item["title"],
+                    "status": item["status"],
+                    "agent_type": item["agent_type"],
+                    "created_at": item["created_at"],
+                    "updated_at": item["updated_at"],
+                }
+                for item in conversations
+            ]
+        }
+
+    @mcp.tool()
+    async def create_session(
+        vm_id: int, prompt: str, model: Model | None = None, effort: Effort | None = None
+    ) -> CreatedSession:
+        """Start a claude_code agent session in the work directory of a VM and send it the prompt.
+
+        Returns at once with the session id; use get_session_status or wait_for_session to follow it.
+        """
+        vm, codeg = await vm_with_codeg(vm_id)
+        config_values: dict[str, str] = {}
+        if model is not None:
+            config_values["model"] = model
+        if effort is not None:
+            config_values["effort"] = effort
+        with codeg_errors():
+            folder_id = await codeg.folder(vm.workdir)
+            if folder_id is None:
+                raise ToolError(f"codeg on VM {vm.name!r} has no open folder {vm.workdir}")
+            connection_id = await codeg.connect("claude_code", vm.workdir, "bypassPermissions", config_values)
+            await codeg.prompt(connection_id, prompt, folder_id)
+            conversation_id = await codeg.conversation_of(connection_id)
+        if conversation_id is None:
+            raise ToolError(f"codeg on VM {vm.name!r} created no conversation for connection {connection_id}")
+        return {"id": conversation_id}
+
+    @mcp.tool()
+    async def get_session_status(vm_id: int, session_id: int) -> SessionStatus:
+        """Tell whether a session works, waits for input, or is idle.
+
+        idle is true when the agent finished its turn and runs no tool. A background task of the agent can wake
+        it again later.
+        """
+        return await status_of(vm_id, session_id)
+
+    @mcp.tool()
+    async def wait_for_session(vm_id: int, session_id: int, timeout_seconds: int = 120) -> WaitedSessionStatus:
+        """Wait until a session is idle or waits for input, or until timeout_seconds (at most 300) pass.
+
+        Call it again while timed_out is true.
+        """
+        if not 1 <= timeout_seconds <= 300:
+            raise ToolError("timeout_seconds must be between 1 and 300")
+        deadline = time.monotonic() + timeout_seconds
+        while True:
+            status = await status_of(vm_id, session_id)
+            if status["idle"] or status["waiting_for_input"]:
+                return WaitedSessionStatus(**status, timed_out=False)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return WaitedSessionStatus(**status, timed_out=True)
+            await asyncio.sleep(min(poll_seconds, remaining))
+
+    @mcp.tool()
+    async def read_message(vm_id: int, session_id: int, index: int) -> MessageAt:
+        """Read the message with this zero-based index of a session.
+
+        message is null when index is at or past message_count.
+        """
+        vm, codeg = await vm_with_codeg(vm_id)
+        with codeg_errors():
+            item = await conversation(codeg, vm, session_id)
+            turn_at = await codeg.turn(session_id, item["folder_id"], index)
+        message: Message | None = None
+        if turn_at.turn is not None:
+            turn = turn_at.turn
+            message = {"index": index, "role": turn["role"], "blocks": turn["blocks"], "timestamp": turn["timestamp"]}
+        return {"message": message, "message_count": turn_at.total}
+
+    @mcp.tool()
+    async def send_message(vm_id: int, session_id: int, text: str) -> None:
+        """Send a further prompt to a session. Returns as soon as codeg accepted it."""
+        vm, codeg = await vm_with_codeg(vm_id)
+        with codeg_errors():
+            item = await conversation(codeg, vm, session_id)
+            connection_id = await connection_of(codeg, vm, item)
+            await codeg.prompt(connection_id, text, item["folder_id"], session_id)
+
+    @mcp.tool()
+    async def set_session_options(
+        vm_id: int, session_id: int, model: Model | None = None, effort: Effort | None = None
+    ) -> None:
+        """Change the model and the effort of a session."""
+        if model is None and effort is None:
+            raise ToolError("Give model, effort or both")
+        vm, codeg = await vm_with_codeg(vm_id)
+        with codeg_errors():
+            item = await conversation(codeg, vm, session_id)
+            connection_id = await connection_of(codeg, vm, item)
+            if model is not None:
+                await codeg.set_config_option(connection_id, "model", model)
+            if effort is not None:
+                await codeg.set_config_option(connection_id, "effort", effort)
+
+    return mcp

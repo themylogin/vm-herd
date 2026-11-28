@@ -20,6 +20,7 @@ Put these settings in `.env`:
 
 ```
 CODEG_BEARER=secret
+MCP_BEARER=other-secret
 DATA_DIR=/home/themylogin/Dev/.vm-herd
 VM_HERD_FS_URL=http://192.168.0.10:8742
 VM_HERD_VM_URL=http://host.docker.internal:8743
@@ -31,7 +32,7 @@ HOST_IP=192.168.0.3
 CLAUDE_DIR=/home/themylogin/Dev/.claude
 ```
 
-Use your own user and group ids for `UID` and `GID`. The backend, the migration and the seed run as root, so the delete of a VM removes the files that the VM's `root` wrote into its work directory. A new work directory, `workdir/<organization>` and `workdir` get the owner `UID`/`GID`. The database belongs to root. Every vm-herd-fs mount shows its files as this user and group. `SSH_KEY` and `SSH_PUB_KEY` are the key pair that opens `root` on the VMs. Compose mounts both files read-only into the backend. `HOST_IP` is the address of this machine as the VMs see it. `CLAUDE_DIR` is an absolute path on this machine; the VMs mount it at `/root/.claude`. Export `DATA_DIR` and `CLAUDE_DIR` over NFS to the VM network yourself; vm-herd does not do that.
+Use your own user and group ids for `UID` and `GID`. The backend, the migration and the seed run as root, so the delete of a VM removes the files that the VM's `root` wrote into its work directory. A new work directory, `workdir/<organization>` and `workdir` get the owner `UID`/`GID`. The database belongs to root. Every vm-herd-fs mount shows its files as this user and group. `SSH_KEY` and `SSH_PUB_KEY` are the key pair that opens `root` on the VMs. Compose mounts both files read-only into the backend. `HOST_IP` is the address of this machine as the VMs see it. `CLAUDE_DIR` is an absolute path on this machine; the VMs mount it at `/root/.claude`. `MCP_BEARER` is the token of the MCP server. Export `DATA_DIR` and `CLAUDE_DIR` over NFS to the VM network yourself; vm-herd does not do that.
 
 `contrib/` holds the software that provisioning installs on a VM: `codeg/codeg.tar` with `/opt/codeg`, and `claude-agent-acp/claude-agent-acp.tar` with `/opt/claude-agent-acp` and `/usr/local/bin/claude-agent-acp`. Both archives hold their members under `opt/` and `usr/`, so they unpack at `/`. git ignores them. Compose mounts `contrib` read-only into the backend. Each run copies both archives, about 620 MB, to the VM before it compares them with the installed files. To rebuild an archive, run its playbook from its directory against a VM that has the software installed; the playbook fetches the archive back into the current directory:
 
@@ -81,6 +82,28 @@ Add the dev VMs: `192.168.0.254` to `truenas` and `192.168.0.198` to `personal`.
 ```
 docker compose --profile dev run --rm seed
 ```
+
+## MCP server
+
+The backend serves an MCP server over streamable HTTP at `http://localhost:3081/mcp`. Agents on the VMs reach it at `http://HOST_IP:3081/mcp`. Every request must carry `Authorization: Bearer <MCP_BEARER>`. A request without this header gets `401`.
+
+The server offers these tools:
+
+- `list_organizations()`: the organizations, with `id`, `name`, `title`, `type` and `template`.
+- `list_templates(organization_id)`: the templates of an organization, with their default sizes.
+- `list_vms(organization_id?)`: the VMs, of one organization when you give `organization_id`.
+- `create_vm(organization_id, name, template, cpus, memory, disks, disk_size)`: does what the `+` button does. `memory` is in MB, `disk_size` in GB.
+- `list_sessions(vm_id)`: the codeg conversations of a VM.
+- `create_session(vm_id, prompt, model?, effort?)`: starts a `claude_code` agent in the work directory of the VM and sends it the prompt. It returns the session id at once.
+- `get_session_status(vm_id, session_id)`: tells whether the agent works, waits for a permission, or is idle.
+- `wait_for_session(vm_id, session_id, timeout_seconds?)`: waits until the session is idle or waits for a permission. The default timeout is 120 seconds, the maximum is 300. Call it again while `timed_out` is `true`.
+- `read_message(vm_id, session_id, index)`: one message of the session. `index` starts at 0. `message_count` tells how many messages exist.
+- `send_message(vm_id, session_id, text)`: sends a further prompt to the session.
+- `set_session_options(vm_id, session_id, model?, effort?)`: changes the model or the effort of the session.
+
+`model` is one of `opus`, `fable`, `sonnet` and `haiku`. `effort` is one of `low`, `medium`, `high`, `xhigh` and `max`. Each session runs in "Bypass permissions".
+
+A session is idle when its turn ended and no tool call of the agent runs. A background task of the agent can wake the agent again later, and then the session is no longer idle. vm-herd cannot see such a task while it runs. Tell a session agent to wait for its background tasks before it reports that it is done.
 
 ## Check
 
