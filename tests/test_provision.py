@@ -20,7 +20,9 @@ DEBUG_LINE = (
 def context_for(database_path: str) -> Context:
     engine = create_async_engine(f"sqlite+aiosqlite:///{database_path}")
     sessionmaker = async_sessionmaker(engine, expire_on_commit=False)
-    return Context(sessionmaker, "/srv/vm-herd", "/tmp/workdir", FakeVmHerdFs(), FakeVmHerdVm(), ANSIBLE)
+    return Context(
+        sessionmaker, "/srv/vm-herd", "/tmp/workdir", FakeVmHerdFs(), FakeVmHerdVm(), ANSIBLE, "http://192.168.0.3:3082"
+    )
 
 
 def seed(database_path: str, ip: str, state: str | None = None, output: str = "") -> None:

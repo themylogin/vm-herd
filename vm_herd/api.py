@@ -31,6 +31,11 @@ class OrganizationJson(TypedDict):
     active_vm_id: int | None
 
 
+class ControlStateJson(TypedDict):
+    url: str
+    busy: bool
+
+
 class TemplateJson(TypedDict):
     name: str
     cpus: int
@@ -77,6 +82,11 @@ async def activate_vm(context: Context, id: int) -> Result:
         await session.execute(update(Vm).where(Vm.id == id).values(active=True))
         await session.commit()
     return Success(None)
+
+
+async def get_control(context: Context) -> Result:
+    control: ControlStateJson = {"url": context.control_url, "busy": context.control_busy}
+    return Success(control)
 
 
 async def list_vms(context: Context) -> Result:
@@ -329,8 +339,6 @@ async def delete_vm(context: Context, id: int) -> Result:
     try:
         for item in await context.fs.mounts():
             if item["dst"] == dst and item["src"] == src:
-                if item["type"] == "pet":
-                    await context.fs.mount("cattle", src, dst)
                 await context.fs.umount(dst)
     except (JsonRpcError, httpx2.HTTPError) as error:
         return Error(-32000, str(error))

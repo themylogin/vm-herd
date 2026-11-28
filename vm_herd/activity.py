@@ -6,7 +6,7 @@ import httpx2
 from sqlalchemy import select
 
 from vm_herd.codeg import ConversationStatus
-from vm_herd.context import Context, broadcast, vm_json
+from vm_herd.context import Context, ControlJson, broadcast, vm_json
 from vm_herd.models import Vm
 
 FetchStatuses = Callable[[str], Awaitable[list[ConversationStatus]]]
@@ -27,11 +27,17 @@ async def poll_once(context: Context, fetch_statuses: FetchStatuses) -> None:
     async with context.sessionmaker() as session:
         vms = await session.scalars(select(Vm))
         polled = [(vm, vm.ip) for vm in vms if vm.ip is not None and context.running.get(vm.id, False)]
-    results = await asyncio.gather(*(is_busy(fetch_statuses, ip) for _, ip in polled))
+    control_busy, *results = await asyncio.gather(
+        is_busy(fetch_statuses, "control-codeg"), *(is_busy(fetch_statuses, ip) for _, ip in polled)
+    )
     for (vm, _), busy in zip(polled, results):
         if context.busy.get(vm.id, False) != busy:
             context.busy[vm.id] = busy
             await broadcast(context, "vm_updated", vm_json(context, vm))
+    if context.control_busy != control_busy:
+        context.control_busy = control_busy
+        control: ControlJson = {"busy": control_busy}
+        await broadcast(context, "control_updated", control)
 
 
 async def run(context: Context, fetch_statuses: FetchStatuses) -> None:

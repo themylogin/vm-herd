@@ -53,6 +53,7 @@ def client(
             ANSIBLE,
             lambda ip: Codeg(ip, "secret", httpx2.AsyncClient()),
             "mcp-secret",
+            "http://192.168.0.3:3082",
         )
     )
 
@@ -278,6 +279,17 @@ def test_activate_vm_keeps_the_active_vm_of_other_organizations(database_path: s
             assert selection(socket) == [(1, False, 2), (2, False, 3)]
             call(watcher, "list_organizations", {}, 5)
             assert watcher.receive_json()["id"] == 5
+
+
+def test_get_control_returns_the_url_and_the_busy_state(database_path: str) -> None:
+    with client(database_path, {}, FakeVmHerdFs(), FakeVmHerdVm()) as test_client:
+        with test_client.websocket_connect("/rpc") as socket:
+            call(socket, "get_control", {})
+            assert socket.receive_json() == {
+                "jsonrpc": "2.0",
+                "result": {"url": "http://192.168.0.3:3082", "busy": False},
+                "id": 1,
+            }
 
 
 @pytest.mark.parametrize(("method", "id"), [("activate_organization", 9), ("activate_vm", 99)])
@@ -1169,7 +1181,7 @@ def test_delete_sends_no_umount_when_the_daemon_does_not_show_the_vm(database_pa
     assert [(item["name"], item["mounted"]) for item in remaining] == [("192.168.0.253", src is not None)]
 
 
-def test_delete_of_a_mounted_pet_replaces_the_view_unmounts_and_keeps_the_directory(database_path: str) -> None:
+def test_delete_of_a_mounted_pet_unmounts_and_keeps_the_directory(database_path: str) -> None:
     add_organization(database_path, *TRUENAS)
     add_organization(database_path, *PERSONAL)
     add_vms(database_path, 2, "workstation")
@@ -1194,8 +1206,7 @@ def test_delete_of_a_mounted_pet_replaces_the_view_unmounts_and_keeps_the_direct
             assert socket.receive_json()["result"] == []
 
     assert vm.calls == [("destroy_vm", {"name": "personal-workstation"})]
-    assert fs.calls == [("cattle", "/srv/vm-herd/workdir/personal/workstation", "/home/themylogin/Dev/workstation")]
-    assert fs.overlays == [None]
+    assert fs.calls == []
     assert fs.umounts == ["/home/themylogin/Dev/workstation"]
     assert Path(f"{directory}/notes.txt").read_text() == "keep?"
 
@@ -1455,27 +1466,3 @@ def test_delete_ends_an_active_provision_run_before_the_machine_is_destroyed(dat
             assert response(socket)["result"] == []
 
     assert vm.provisions_at_destroy == [0]
-
-
-def test_pet_delete_after_a_failed_umount_only_unmounts(database_path: str) -> None:
-    add_organization(database_path, *TRUENAS)
-    add_organization(database_path, *PERSONAL)
-    add_vms(database_path, 2, "workstation")
-    fs = FakeVmHerdFs()
-    fs.items = [
-        {
-            "type": "cattle",
-            "src": "/srv/vm-herd/workdir/personal/workstation",
-            "overlay": None,
-            "fallback": None,
-            "dst": "/home/themylogin/Dev/workstation",
-            "squash": {"uid": 1000, "gid": 1000},
-        }
-    ]
-    with client(database_path, {}, fs, FakeVmHerdVm()) as test_client:
-        with test_client.websocket_connect("/rpc") as socket:
-            call(socket, "delete_vm", {"id": 1})
-            assert response(socket)["result"] is None
-
-    assert fs.calls == []
-    assert fs.umounts == ["/home/themylogin/Dev/workstation"]

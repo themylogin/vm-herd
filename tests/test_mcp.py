@@ -120,7 +120,15 @@ def context(database_path: str, tmp_path: Path) -> Context:
     sessionmaker = async_sessionmaker(
         create_async_engine(f"sqlite+aiosqlite:///{database_path}"), expire_on_commit=False
     )
-    context = Context(sessionmaker, "/srv/vm-herd", f"{tmp_path}/workdir", FakeVmHerdFs(), FakeVmHerdVm(), ANSIBLE)
+    context = Context(
+        sessionmaker,
+        "/srv/vm-herd",
+        f"{tmp_path}/workdir",
+        FakeVmHerdFs(),
+        FakeVmHerdVm(),
+        ANSIBLE,
+        "http://192.168.0.3:3082",
+    )
     context.running = {1: True}
     return context
 
@@ -514,6 +522,7 @@ def test_mcp_endpoint_needs_the_bearer_token(database_path: str, tmp_path: Path)
         ANSIBLE,
         lambda ip: FakeCodeg(),
         "mcp-secret",
+        "http://192.168.0.3:3082",
     )
     initialize = {
         "jsonrpc": "2.0",

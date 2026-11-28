@@ -9,6 +9,7 @@ import {
   Power,
   RefreshCw,
   Square,
+  SteeringWheel,
   Trash2,
 } from "lucide-react"
 import { Reorder } from "motion/react"
@@ -53,6 +54,7 @@ type Vm = {
 }
 type Template = { name: string; cpus: number; memory: number; disks: number; disk_size: number }
 type Terminal = { id: number | null; text: string }
+type Control = { url: string; busy: boolean }
 
 function store<T>(initial: T) {
   let value = initial
@@ -73,6 +75,7 @@ function store<T>(initial: T) {
 const organizations = store<Organization[]>([])
 const vms = store<Vm[]>([])
 const terminal = store<Terminal>({ id: null, text: "" })
+const control = store<Control>({ url: "", busy: false })
 
 const url = new URL("/rpc", location.href)
 url.protocol = url.protocol.replace("http", "ws")
@@ -80,6 +83,10 @@ const rpc = await connect(url.href, (method, params) => {
   if (method === "vm_updated") {
     const updated = params as Vm
     vms.set(vms.get().map((vm) => (vm.id === updated.id ? updated : vm)))
+  }
+  if (method === "control_updated") {
+    const updated = params as { busy: boolean }
+    control.set({ ...control.get(), busy: updated.busy })
   }
   if (method === "vm_created") {
     vms.set([...vms.get(), params as Vm])
@@ -107,6 +114,7 @@ const rpc = await connect(url.href, (method, params) => {
 })
 organizations.set((await rpc.call("list_organizations")) as Organization[])
 vms.set((await rpc.call("list_vms")) as Vm[])
+control.set((await rpc.call("get_control")) as Control)
 
 const tabList = "flex h-9 w-full items-center justify-start px-2 pt-[3px]"
 const tab =
@@ -168,6 +176,7 @@ function firstVm(organizationId: string) {
 function App() {
   const list = useSyncExternalStore(vms.subscribe, vms.get)
   const output = useSyncExternalStore(terminal.subscribe, terminal.get)
+  const controlState = useSyncExternalStore(control.subscribe, control.get)
   const organizationList = useSyncExternalStore(organizations.subscribe, organizations.get)
   const [organizationId, setOrganizationId] = useState(() =>
     String((organizations.get().find((organization) => organization.active) ?? organizations.get()[0])?.id),
@@ -248,6 +257,11 @@ function App() {
     setCurrentVms((ids) => ({ ...ids, [organizationId]: value }))
     visit(value)
     act("activate_vm", { id: Number(value) })
+  }
+
+  function selectControl() {
+    setOrganizationId("control")
+    visit("control")
   }
 
   function rename(id: number, title: string) {
@@ -359,6 +373,16 @@ function App() {
         onReorder={setOrganizationDraft}
         className={`${tabList} bg-[#3c6da5]`}
       >
+        <div
+          role="tab"
+          aria-selected={organizationId === "control"}
+          onClick={selectControl}
+          className={`${tab} flex-none text-white/80 aria-[selected=false]:hover:text-white aria-selected:bg-[#d3e3fd] aria-selected:text-foreground [&_svg]:-translate-y-px`}
+        >
+          <SteeringWheel aria-hidden />
+          <Indicator busy={controlState.busy} running pending={false} waiting={false} />
+          Control
+        </div>
         {organizationOrder.flatMap((id) =>
           organizationList
             .filter((organization) => organization.id === id)
@@ -385,7 +409,7 @@ function App() {
                   aria-selected={String(organization.id) === organizationId}
                   onPointerDown={() => (dragged.current = false)}
                   onClick={() => clickUnlessDragged(() => selectOrganization(String(organization.id)))}
-                  className={`${tab} text-white/80 aria-[selected=false]:hover:text-white aria-selected:bg-[#d3e3fd] aria-selected:text-foreground`}
+                  className={`${tab} text-white/80 aria-[selected=false]:hover:text-white aria-selected:bg-[#d3e3fd] aria-selected:text-foreground [&_svg]:-translate-y-px`}
                 >
                   <Indicator
                     busy={list.some((vm) => vm.organization_id === organization.id && vm.busy)}
@@ -408,129 +432,131 @@ function App() {
         </button>
       </Reorder.Group>
       <div className="flex min-h-0 flex-1 flex-col">
-        <Reorder.Group
-          as="div"
-          role="tablist"
-          axis="x"
-          values={vmOrder}
-          onReorder={setVmDraft}
-          className={`${tabList} bg-[#d3e3fd]`}
-        >
-          {vmOrder.flatMap((id) =>
-            ownVms
-              .filter((vm) => vm.id === id)
-              .map((vm) =>
-                vm.id === renaming ? (
-                  <Input
-                    key={vm.id}
-                    autoFocus
-                    defaultValue={vm.title}
-                    onFocus={(event) => event.target.select()}
-                    onBlur={(event) => rename(vm.id, event.target.value)}
-                    onKeyDown={(event) => event.key === "Enter" && event.currentTarget.blur()}
-                    className="h-7 w-40"
-                  />
-                ) : (
-                  <Reorder.Item
-                    key={vm.id}
-                    as="div"
-                    value={vm.id}
-                    drag="x"
-                    onDragStart={() => (dragged.current = true)}
-                    onDragEnd={() =>
-                      saveOrder(
-                        vmDraft,
-                        ownVms.map((item) => item.id),
-                        "reorder_vms",
-                        { organization_id: Number(organizationId) },
-                        () => setVmDraft(undefined),
-                      )
-                    }
-                    className="h-full flex-none"
-                  >
-                    <ContextMenu>
-                      <ContextMenuTrigger asChild>
-                        {/* ContextMenuTrigger overwrites data-state with "closed", so style aria-selected */}
-                        <div
-                          role="tab"
-                          aria-selected={String(vm.id) === current}
-                          onPointerDown={() => (dragged.current = false)}
-                          onClick={() => clickUnlessDragged(() => selectVm(String(vm.id)))}
-                          onDoubleClick={() => setRenaming(vm.id)}
-                          className={`${tab} text-neutral-600 aria-[selected=false]:hover:bg-[#a8c7fa] aria-[selected=false]:hover:text-foreground data-[state=open]:bg-[#a8c7fa] aria-selected:bg-[#f5f5f5] aria-selected:text-foreground`}
-                        >
-                          <Indicator
-                            busy={vm.busy}
-                            running={vm.running}
-                            pending={pending.includes(vm.id)}
-                            waiting={vm.ip_pending || vm.provision === "running"}
-                          />
-                          {vm.mounted && <HardDrive aria-label="Mounted" className="text-orange-500" />}
-                          {vm.title}
-                        </div>
-                      </ContextMenuTrigger>
-                      <ContextMenuContent>
-                        <ContextMenuLabel className="flex items-center gap-2">
-                          {vm.ip_pending && <LoaderCircle aria-label="Resolving" className="size-4 animate-spin" />}
-                          {vm.ip ?? (vm.ip_pending ? "Waiting for IP" : "Unknown IP")}
-                        </ContextMenuLabel>
-                        {cattle && !vm.mounted && (
-                          <ContextMenuItem onSelect={() => act("mount_vm", { id: vm.id })}>
-                            <HardDrive />
-                            Mount
-                          </ContextMenuItem>
-                        )}
-                        {cattle && vm.mounted && (
-                          <ContextMenuItem className="text-green-600 focus:text-green-600">
-                            <HardDrive className="text-green-600" />
-                            Mounted
-                          </ContextMenuItem>
-                        )}
-                        {vm.running ? (
-                          <ContextMenuItem onSelect={() => power("stop_vm", vm.id)}>
-                            <Square />
-                            Stop
-                          </ContextMenuItem>
-                        ) : (
-                          <ContextMenuItem onSelect={() => power("start_vm", vm.id)}>
-                            <Play />
-                            Start
-                          </ContextMenuItem>
-                        )}
-                        {vm.running && vm.provision !== null && (
-                          <ContextMenuItem onSelect={() => openProvision(vm.id)}>
-                            <ProvisionIcon state={vm.provision} />
-                            {provisionLabel(vm.provision)}
-                          </ContextMenuItem>
-                        )}
-                        <ContextMenuItem onSelect={() => setRenaming(vm.id)}>
-                          <Pencil />
-                          Rename
-                        </ContextMenuItem>
-                        <ContextMenuItem variant="destructive" onSelect={() => setDeleting(vm)}>
-                          <Trash2 />
-                          Delete
-                        </ContextMenuItem>
-                      </ContextMenuContent>
-                    </ContextMenu>
-                  </Reorder.Item>
-                ),
-              ),
-          )}
-          <button
-            type="button"
-            aria-label="Add VM"
-            onClick={() => openDialog(true)}
-            className="ml-1 flex size-7 items-center justify-center rounded-md text-neutral-600 hover:bg-white/60"
+        {organizationId !== "control" && (
+          <Reorder.Group
+            as="div"
+            role="tablist"
+            axis="x"
+            values={vmOrder}
+            onReorder={setVmDraft}
+            className={`${tabList} bg-[#d3e3fd]`}
           >
-            <Plus className="size-4" />
-          </button>
-          {currentIp && (
-            <span aria-label="IP" className="ml-auto px-2 text-sm text-neutral-600">
-              {currentIp}
-            </span>
-          )}
-        </Reorder.Group>
+            {vmOrder.flatMap((id) =>
+              ownVms
+                .filter((vm) => vm.id === id)
+                .map((vm) =>
+                  vm.id === renaming ? (
+                    <Input
+                      key={vm.id}
+                      autoFocus
+                      defaultValue={vm.title}
+                      onFocus={(event) => event.target.select()}
+                      onBlur={(event) => rename(vm.id, event.target.value)}
+                      onKeyDown={(event) => event.key === "Enter" && event.currentTarget.blur()}
+                      className="h-7 w-40"
+                    />
+                  ) : (
+                    <Reorder.Item
+                      key={vm.id}
+                      as="div"
+                      value={vm.id}
+                      drag="x"
+                      onDragStart={() => (dragged.current = true)}
+                      onDragEnd={() =>
+                        saveOrder(
+                          vmDraft,
+                          ownVms.map((item) => item.id),
+                          "reorder_vms",
+                          { organization_id: Number(organizationId) },
+                          () => setVmDraft(undefined),
+                        )
+                      }
+                      className="h-full flex-none"
+                    >
+                      <ContextMenu>
+                        <ContextMenuTrigger asChild>
+                          {/* ContextMenuTrigger overwrites data-state with "closed", so style aria-selected */}
+                          <div
+                            role="tab"
+                            aria-selected={String(vm.id) === current}
+                            onPointerDown={() => (dragged.current = false)}
+                            onClick={() => clickUnlessDragged(() => selectVm(String(vm.id)))}
+                            onDoubleClick={() => setRenaming(vm.id)}
+                            className={`${tab} text-neutral-600 aria-[selected=false]:hover:bg-[#a8c7fa] aria-[selected=false]:hover:text-foreground data-[state=open]:bg-[#a8c7fa] aria-selected:bg-[#f5f5f5] aria-selected:text-foreground`}
+                          >
+                            <Indicator
+                              busy={vm.busy}
+                              running={vm.running}
+                              pending={pending.includes(vm.id)}
+                              waiting={vm.ip_pending || vm.provision === "running"}
+                            />
+                            {vm.mounted && <HardDrive aria-label="Mounted" className="text-orange-500" />}
+                            {vm.title}
+                          </div>
+                        </ContextMenuTrigger>
+                        <ContextMenuContent>
+                          <ContextMenuLabel className="flex items-center gap-2">
+                            {vm.ip_pending && <LoaderCircle aria-label="Resolving" className="size-4 animate-spin" />}
+                            {vm.ip ?? (vm.ip_pending ? "Waiting for IP" : "Unknown IP")}
+                          </ContextMenuLabel>
+                          {cattle && !vm.mounted && (
+                            <ContextMenuItem onSelect={() => act("mount_vm", { id: vm.id })}>
+                              <HardDrive />
+                              Mount
+                            </ContextMenuItem>
+                          )}
+                          {cattle && vm.mounted && (
+                            <ContextMenuItem className="text-green-600 focus:text-green-600">
+                              <HardDrive className="text-green-600" />
+                              Mounted
+                            </ContextMenuItem>
+                          )}
+                          {vm.running ? (
+                            <ContextMenuItem onSelect={() => power("stop_vm", vm.id)}>
+                              <Square />
+                              Stop
+                            </ContextMenuItem>
+                          ) : (
+                            <ContextMenuItem onSelect={() => power("start_vm", vm.id)}>
+                              <Play />
+                              Start
+                            </ContextMenuItem>
+                          )}
+                          {vm.running && vm.provision !== null && (
+                            <ContextMenuItem onSelect={() => openProvision(vm.id)}>
+                              <ProvisionIcon state={vm.provision} />
+                              {provisionLabel(vm.provision)}
+                            </ContextMenuItem>
+                          )}
+                          <ContextMenuItem onSelect={() => setRenaming(vm.id)}>
+                            <Pencil />
+                            Rename
+                          </ContextMenuItem>
+                          <ContextMenuItem variant="destructive" onSelect={() => setDeleting(vm)}>
+                            <Trash2 />
+                            Delete
+                          </ContextMenuItem>
+                        </ContextMenuContent>
+                      </ContextMenu>
+                    </Reorder.Item>
+                  ),
+                ),
+            )}
+            <button
+              type="button"
+              aria-label="Add VM"
+              onClick={() => openDialog(true)}
+              className="ml-1 flex size-7 items-center justify-center rounded-md text-neutral-600 hover:bg-white/60"
+            >
+              <Plus className="size-4" />
+            </button>
+            {currentIp && (
+              <span aria-label="IP" className="ml-auto px-2 text-sm text-neutral-600">
+                {currentIp}
+              </span>
+            )}
+          </Reorder.Group>
+        )}
         {/* Panes keep id order: a reorder that moved an iframe in the DOM would reload it. */}
         {[...list]
           .sort((first, second) => first.id - second.id)
@@ -542,6 +568,11 @@ function App() {
               )}
             </div>
           ))}
+        {visited.includes("control") && (
+          <div role="tabpanel" hidden={organizationId !== "control"} className="flex-1">
+            <iframe src={`${controlState.url}/workspace`} className="size-full" />
+          </div>
+        )}
       </div>
       <Dialog open={adding} onOpenChange={openDialog}>
         <DialogContent aria-describedby={undefined}>

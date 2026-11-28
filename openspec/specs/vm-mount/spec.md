@@ -214,19 +214,14 @@ When the user deletes a VM of a `cattle` organization, the backend SHALL call `m
 - **THEN** the caller gets an error with message `unmount /home/themylogin/Dev/truenas: EBUSY`
 - **AND** the VM `box` exists and its work directory exists
 
-### Requirement: Unmount of a deleted pet VM
-When the user deletes a VM of a `pet` organization, the backend SHALL call `mounts`. When an item has `dst` equal to the organization `dst` with `%s` replaced by the VM name and `src` equal to the work directory of the VM, the backend SHALL call `umount` with that `dst`. When that item has `type` `pet`, the backend SHALL first call `mount` with `type` `cattle`, `src` the work directory, `dst` that `dst`, `squash`, and no `overlay`. Otherwise it SHALL send no `mount` and no `umount`.
+### Requirement: Direct unmount of a deleted pet VM
+When the user deletes a VM of a `pet` organization, the backend SHALL call `mounts`. When an item has `dst` equal to the organization `dst` with `%s` replaced by the VM name and `src` equal to the work directory of the VM, the backend SHALL call `umount` with that `dst`. Otherwise it SHALL send no `umount`. The delete SHALL send no `mount`. A failed `mounts` or `umount` SHALL stop the delete with the daemon's message, and the VM SHALL stay.
 
 #### Scenario: Deleted pet is mounted
-- **GIVEN** `DATA_DIR` is `/srv/vm-herd`, `.env` has `UID=1000` and `GID=1000`, `personal` has `dst: /home/themylogin/Dev/%s`, and `mounts` returns `{"type": "pet", "src": "/srv/vm-herd/workdir/personal/workstation", "overlay": null, "dst": "/home/themylogin/Dev/workstation", "squash": {"uid": 1000, "gid": 1000}}`
+- **GIVEN** `DATA_DIR` is `/srv/vm-herd`, `personal` has `dst: /home/themylogin/Dev/%s`, and `mounts` returns `{"type": "pet", "src": "/srv/vm-herd/workdir/personal/workstation", "overlay": null, "dst": "/home/themylogin/Dev/workstation", "squash": {"uid": 1000, "gid": 1000}}`
 - **WHEN** the user deletes the VM `workstation` of `personal`
-- **THEN** the backend sends `mount` with params `{"type": "cattle", "src": "/srv/vm-herd/workdir/personal/workstation", "dst": "/home/themylogin/Dev/workstation", "squash": {"uid": 1000, "gid": 1000}}`
-- **AND** then `umount` with params `{"dst": "/home/themylogin/Dev/workstation"}`
-
-#### Scenario: Earlier delete failed after the replacement
-- **GIVEN** `mounts` returns `{"type": "cattle", "src": "/srv/vm-herd/workdir/personal/workstation", "overlay": null, "dst": "/home/themylogin/Dev/workstation", "squash": {"uid": 1000, "gid": 1000}}`
-- **WHEN** the user deletes the VM `workstation` of `personal`
-- **THEN** the backend sends no `mount` and sends `umount` with params `{"dst": "/home/themylogin/Dev/workstation"}`
+- **THEN** the backend sends `umount` with params `{"dst": "/home/themylogin/Dev/workstation"}`
+- **AND** it sends no `mount`
 
 #### Scenario: Pet was never mounted
 - **GIVEN** `mounts` returns no item with `dst` `/home/themylogin/Dev/workstation`

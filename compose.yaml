@@ -14,6 +14,7 @@ services:
     environment:
       CODEG_BEARER: ${CODEG_BEARER:?}
       MCP_BEARER: ${MCP_BEARER:?}
+      CONTROL_CODEG_URL: ${CONTROL_CODEG_URL:?}
       DATA_DIR: ${DATA_DIR:?}
       VM_HERD_FS_URL: ${VM_HERD_FS_URL:?}
       VM_HERD_VM_URL: ${VM_HERD_VM_URL:?}

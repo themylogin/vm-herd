@@ -14,7 +14,7 @@ from vm_herd.models import Vm
 def context_for(database_path: str, vm: FakeVmHerdVm) -> Context:
     engine = create_async_engine(f"sqlite+aiosqlite:///{database_path}")
     sessionmaker = async_sessionmaker(engine, expire_on_commit=False)
-    return Context(sessionmaker, "/srv/vm-herd", "/tmp/workdir", FakeVmHerdFs(), vm, ANSIBLE)
+    return Context(sessionmaker, "/srv/vm-herd", "/tmp/workdir", FakeVmHerdFs(), vm, ANSIBLE, "http://192.168.0.3:3082")
 
 
 def seed(database_path: str, ip: str | None, provision_state: str | None = None) -> None:

@@ -10,7 +10,7 @@ from vm_herd.vm_herd_vm import MachineJson
 
 def context_for(database_path: str, vm: FakeVmHerdVm) -> Context:
     sessionmaker = async_sessionmaker(create_async_engine(f"sqlite+aiosqlite:///{database_path}"))
-    return Context(sessionmaker, "/srv/vm-herd", "/tmp/workdir", FakeVmHerdFs(), vm, ANSIBLE)
+    return Context(sessionmaker, "/srv/vm-herd", "/tmp/workdir", FakeVmHerdFs(), vm, ANSIBLE, "http://192.168.0.3:3082")
 
 
 def seed(database_path: str) -> None:

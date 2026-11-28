@@ -31,9 +31,11 @@ def create_app(
     ansible: AnsibleConfig,
     codeg_for: Callable[[str], Codeg],
     mcp_bearer: str,
+    control_url: str,
 ) -> Starlette:
     engine = create_async_engine(f"sqlite+aiosqlite:///{database_path}")
-    context = Context(async_sessionmaker(engine, expire_on_commit=False), data_dir, workdir, fs, vm, ansible)
+    sessionmaker = async_sessionmaker(engine, expire_on_commit=False)
+    context = Context(sessionmaker, data_dir, workdir, fs, vm, ansible, control_url)
     mcp = create_mcp(context, codeg_for)
     # nginx sits in front and clients reach it by IP, so a Host allowlist would only reject them.
     mcp_app = mcp.streamable_http_app(
@@ -73,6 +75,7 @@ def create_app(
                         "list_organizations": api.list_organizations,
                         "activate_organization": api.activate_organization,
                         "activate_vm": api.activate_vm,
+                        "get_control": api.get_control,
                         "list_vms": api.list_vms,
                         "reorder_organizations": api.reorder_organizations,
                         "reorder_vms": api.reorder_vms,

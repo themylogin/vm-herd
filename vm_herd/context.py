@@ -26,6 +26,10 @@ class VmJson(TypedDict):
     provision: str | None
 
 
+class ControlJson(TypedDict):
+    busy: bool
+
+
 @dataclass(frozen=True)
 class AnsibleConfig:
     playbook: str
@@ -44,6 +48,8 @@ class Context:
     fs: VmHerdFs
     vm: VmHerdVm
     ansible: AnsibleConfig
+    control_url: str
+    control_busy: bool = False
     busy: dict[int, bool] = field(default_factory=dict)
     mounted: dict[int, int] = field(default_factory=dict)
     running: dict[int, bool] = field(default_factory=dict)

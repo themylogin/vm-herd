@@ -61,6 +61,7 @@ def reset() -> Iterator[None]:
     set_statuses("172.30.0.11", [])
     set_statuses("172.30.0.12", [])
     set_statuses("172.30.0.13", [])
+    set_statuses("control-codeg", [])
     set_daemon(None)
     set_vm_daemon()
     rpc("refresh_vms", {})
@@ -80,7 +81,7 @@ def reset() -> Iterator[None]:
 
 
 def organization_tabs(page: Page) -> Locator:
-    return page.get_by_role("tablist").first.get_by_role("tab")
+    return page.get_by_role("tablist").first.get_by_role("tab").filter(has_not_text="Control")
 
 
 def vm_tabs(page: Page) -> Locator:
@@ -1256,3 +1257,71 @@ def test_other_open_page_keeps_its_organization_until_its_reload(page: Page, bro
     other.reload()
     expect(organization_tabs(other).nth(1)).to_have_attribute("aria-selected", "true")
     other.close()
+
+
+def test_control_tab_starts_the_organization_row(page: Page) -> None:
+    open_page(page)
+
+    expect(page.get_by_role("tablist").first.get_by_role("tab").first).to_have_text("Control")
+
+
+def test_control_tab_shows_the_control_codeg_without_vm_tabs(page: Page) -> None:
+    open_page(page)
+
+    page.get_by_role("tab", name="Control").click()
+
+    expect(page.get_by_role("tab", name="Control")).to_have_attribute("aria-selected", "true")
+    expect(page.get_by_role("tablist")).to_have_count(1)
+    expect(page.locator("iframe:visible")).to_have_attribute("src", "http://control-codeg:3080/workspace")
+    expect(page.frame_locator("iframe:visible").locator("h1")).to_have_text("codeg workspace control-codeg")
+    expect(page.get_by_label("IP")).to_have_count(0)
+
+
+def test_control_iframe_keeps_its_state(page: Page) -> None:
+    open_page(page)
+    page.get_by_role("tab", name="Control").click()
+    page.frame_locator("iframe:visible").locator("#scratch").fill("plan")
+
+    organization_tabs(page).nth(1).click()
+    expect(vm_tabs(page)).to_have_text(["172.30.0.13"])
+    page.get_by_role("tab", name="Control").click()
+
+    expect(page.frame_locator("iframe:visible").locator("#scratch")).to_have_value("plan")
+
+
+def test_control_indicator_follows_the_control_codeg(page: Page) -> None:
+    open_page(page)
+    control = page.get_by_role("tab", name="Control")
+    expect(control.get_by_label("Idle")).to_be_visible()
+
+    set_statuses("control-codeg", ["in_progress"])
+
+    expect(control.get_by_label("Busy")).to_be_visible(timeout=5000)
+    expect(organization_tabs(page).first.get_by_label("Idle")).to_be_visible()
+    set_statuses("control-codeg", ["pending_review"])
+    expect(control.get_by_label("Idle")).to_be_visible(timeout=5000)
+
+
+def test_control_tab_has_no_menu_and_does_not_move(page: Page) -> None:
+    open_page(page)
+    row = page.get_by_role("tablist").first.get_by_role("tab")
+    expect(row.first).to_have_text("Control")
+
+    page.get_by_role("tab", name="Control").click(button="right")
+    expect(page.get_by_role("menu")).to_have_count(0)
+    drag(page, page.get_by_role("tab", name="Control"), organization_tabs(page).last)
+    expect(row.first).to_have_text("Control")
+    drag(page, organization_tabs(page).last, page.get_by_role("tab", name="Control"))
+    expect(row.first).to_have_text("Control")
+
+
+def test_reload_after_control_opens_the_stored_organization(page: Page) -> None:
+    open_page(page)
+    organization_tabs(page).nth(1).click()
+    wait_for_stored(2, True, "172.30.0.13")
+
+    page.get_by_role("tab", name="Control").click()
+    page.reload()
+
+    expect(organization_tabs(page).nth(1)).to_have_attribute("aria-selected", "true")
+    expect(vm_tabs(page)).to_have_text(["172.30.0.13"])

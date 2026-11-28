@@ -12,7 +12,7 @@ TRUENAS_DST = "/home/themylogin/Dev/truenas"
 
 def context_for(database_path: str, fs: FakeVmHerdFs) -> Context:
     sessionmaker = async_sessionmaker(create_async_engine(f"sqlite+aiosqlite:///{database_path}"))
-    return Context(sessionmaker, "/srv/vm-herd", "/tmp/workdir", fs, FakeVmHerdVm(), ANSIBLE)
+    return Context(sessionmaker, "/srv/vm-herd", "/tmp/workdir", fs, FakeVmHerdVm(), ANSIBLE, "http://192.168.0.3:3082")
 
 
 def seed(database_path: str) -> None:

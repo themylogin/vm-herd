@@ -22,6 +22,7 @@ services:
       HOST_IP: 172.30.0.1
       CLAUDE_DIR: /dev/claude
       PLAYBOOK_PATH: /app/tests/ansible/playbook.yml
+      CONTROL_CODEG_URL: http://control-codeg:3080
       UID: 1000
       GID: 1000
     depends_on:
@@ -31,6 +32,18 @@ services:
         condition: service_started
       vm-herd-vm:
         condition: service_started
+      control-codeg:
+        condition: service_started
+
+  control-codeg:
+    build:
+      context: .
+      target: e2e
+    command: ["python", "tests/e2e/fake_codeg.py"]
+    environment: !override
+      CODEG_BEARER: e2e-secret
+    ports: !reset []
+    volumes: !reset []
 
   frontend:
     ports: !reset []
