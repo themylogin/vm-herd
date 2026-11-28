@@ -35,6 +35,12 @@ async def list_opened_tabs(request: Request) -> Response:
     return JSONResponse({"items": [{"conversation_id": id} for id in range(len(statuses))], "version": 1})
 
 
+async def save_opened_tabs(request: Request) -> Response:
+    if not authorized(request):
+        return Response(status_code=401)
+    return JSONResponse({"accepted": True, "version": 2, "tabs": []})
+
+
 async def list_all_conversations(request: Request) -> Response:
     if not authorized(request):
         return Response(status_code=401)
@@ -134,6 +140,7 @@ async def workspace(request: Request) -> Response:
 app = Starlette(
     routes=[
         Route("/api/list_opened_tabs", list_opened_tabs, methods=["POST"]),
+        Route("/api/save_opened_tabs", save_opened_tabs, methods=["POST"]),
         Route("/api/list_all_conversations", list_all_conversations, methods=["POST"]),
         Route("/api/list_open_folder_details", list_open_folder_details, methods=["POST"]),
         Route("/api/acp_connect", acp_connect, methods=["POST"]),

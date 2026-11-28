@@ -41,6 +41,7 @@ app = create_app(
         os.environ["SSH_PUB_KEY_PATH"],
         os.environ["HOST_IP"],
         os.environ["CLAUDE_DIR"],
+        os.environ["CONTROL_CODEG_SSH_PUB_KEY_PATH"],
     ),
     lambda ip: Codeg(ip, token, http),
     os.environ["MCP_BEARER"],

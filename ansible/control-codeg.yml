@@ -1,0 +1,10 @@
+- hosts: localhost
+  connection: local
+  gather_facts: false
+  vars_files:
+    - codeg-vars.yml
+  vars:
+    codeg_api: http://control-codeg:3080/api
+  tasks:
+    - name: Set up the claude_code agent in codeg
+      ansible.builtin.import_tasks: codeg-agent.yml

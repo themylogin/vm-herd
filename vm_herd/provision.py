@@ -34,6 +34,7 @@ async def run(context: Context, vm: Vm, organization_name: str) -> None:
         "workdir": vm.workdir,
         "claude_dir": ansible.claude_dir,
         "ssh_pub_key": ansible.ssh_pub_key,
+        "control_codeg_ssh_pub_key": ansible.control_codeg_ssh_pub_key,
     }
     command = ["ansible-playbook", "-i", f"{vm.ip},", "-u", "root", "--private-key", ansible.ssh_key]
     command += ["-e", json.dumps(variables), ansible.playbook]

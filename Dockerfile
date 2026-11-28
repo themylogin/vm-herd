@@ -10,7 +10,8 @@ ENV UV_COMPILE_BYTECODE=1 \
     ANSIBLE_CONFIG=/app/ansible/ansible.cfg \
     PLAYBOOK_PATH=/app/ansible/playbook.yml \
     SSH_KEY_PATH=/ssh/id_rsa \
-    SSH_PUB_KEY_PATH=/ssh/id_rsa.pub
+    SSH_PUB_KEY_PATH=/ssh/id_rsa.pub \
+    CONTROL_CODEG_SSH_PUB_KEY_PATH=/ssh/control-codeg/id_rsa.pub
 WORKDIR /app
 COPY pyproject.toml uv.lock ./
 
@@ -42,3 +43,13 @@ COPY ansible ansible
 COPY vm_herd vm_herd
 COPY tests tests
 CMD ["pytest", "tests/e2e", "--base-url", "http://frontend"]
+
+FROM node:24-bookworm-slim AS control-codeg
+RUN apt-get update && apt-get install -y --no-install-recommends openssh-client git ca-certificates
+ADD contrib/codeg/codeg.tar /
+ADD contrib/claude-agent-acp/claude-agent-acp.tar /
+RUN mkdir -p /etc/claude-code \
+    && echo '{"permissions": {"defaultMode": "bypassPermissions"}}' > /etc/claude-code/managed-settings.json \
+    && chmod 0644 /etc/claude-code/managed-settings.json
+COPY control-codeg/start.sh /usr/local/bin/control-codeg-start
+CMD ["control-codeg-start"]

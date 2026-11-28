@@ -92,12 +92,13 @@ The tool `create_vm` with arguments `organization_id`, `name`, `template`, `cpus
 - **THEN** the result has `isError` `true` and a text that contains `suspicious-cartwright`
 
 ### Requirement: List sessions tool
-The tool `list_sessions` with argument `vm_id` SHALL return the top-level codeg conversations of that VM under the key `sessions`. Each item SHALL have `id`, `title`, `status`, `agent_type`, `created_at` and `updated_at`. `status` is the codeg conversation status. A VM without an IP SHALL give a tool error that contains `no IP`.
+The tool `list_sessions` with argument `vm_id` SHALL return the codeg conversations in the open tabs of that VM, in tab order, under the key `sessions`. A conversation without an open tab and a tab without a conversation SHALL not appear. Each item SHALL have `id`, `title`, `status`, `agent_type`, `created_at` and `updated_at`. `status` is the codeg conversation status. A VM without an IP SHALL give a tool error that contains `no IP`.
 
-#### Scenario: Two conversations
-- **GIVEN** VM 1 has `ip` `192.168.0.254` and codeg there lists conversation 9 (`FUSE filesystem instead of bindfs`, `pending_review`, `claude_code`) and conversation 10 (`Mount options`, `in_progress`, `claude_code`)
+#### Scenario: Two open tabs
+- **GIVEN** VM 1 has `ip` `192.168.0.254` and codeg there lists conversation 9 (`FUSE filesystem instead of bindfs`, `pending_review`, `claude_code`), conversation 10 (`Mount options`, `in_progress`, `claude_code`) and conversation 11
+- **AND** the open tabs hold conversation 9, conversation 10 and a new chat without a conversation
 - **WHEN** a client calls `list_sessions` with `{"vm_id": 1}`
-- **THEN** the structured result has `sessions` with two items, the first `{"id": 9, "title": "FUSE filesystem instead of bindfs", "status": "pending_review", "agent_type": "claude_code", "created_at": "2026-11-25T20:52:35.309613655Z", "updated_at": "2026-11-25T23:34:06.590282515Z"}`
+- **THEN** the structured result has `sessions` with two items, 9 and 10, the first `{"id": 9, "title": "FUSE filesystem instead of bindfs", "status": "pending_review", "agent_type": "claude_code", "created_at": "2026-11-25T20:52:35.309613655Z", "updated_at": "2026-11-25T23:34:06.590282515Z"}`
 
 #### Scenario: VM without IP
 - **GIVEN** VM 3 has `ip` `null`
@@ -132,6 +133,21 @@ The tool `create_session` with arguments `vm_id`, `prompt` and optional `model` 
 - **GIVEN** codeg answers the connect with an error whose message is `agent binary missing`
 - **WHEN** a client calls `create_session` with `{"vm_id": 1, "prompt": "Run the tests"}`
 - **THEN** the result has `isError` `true` and a text that contains `agent binary missing`
+
+### Requirement: Tab of a new session
+Before it returns, `create_session` SHALL open an inactive codeg tab for the new conversation after the open tabs. The other tabs SHALL keep their order, and the active tab SHALL stay active. When codeg refuses the tab save because a browser saved the tabs first, the tool SHALL read the tabs again and save again.
+
+#### Scenario: New session in the list
+- **GIVEN** codeg on VM 1 has 6 open tabs and conversation 8 is active
+- **WHEN** a client calls `create_session` with `{"vm_id": 1, "prompt": "Run the tests"}` and codeg creates conversation 11
+- **THEN** codeg has 7 open tabs, the last holds conversation 11, and conversation 8 is still active
+- **AND** `list_sessions` with `{"vm_id": 1}` lists conversation 11 last
+
+#### Scenario: Browser saves the tabs at the same time
+- **GIVEN** codeg refuses the first tab save because its tab version changed
+- **WHEN** a client calls `create_session` with `{"vm_id": 1, "prompt": "Run the tests"}`
+- **THEN** the tool reads the tabs again and saves them with the new version
+- **AND** the tabs that the browser saved stay open
 
 ### Requirement: Session status tool
 The tool `get_session_status` with arguments `vm_id` and `session_id` SHALL return `status` (the codeg conversation status), `connection` (`connected`, `prompting` or `null` without a live connection), `message_count` (the number of turns), `pending_tool_calls` (the number of tool calls not yet completed), `waiting_for_input` (`true` while the agent waits for a permission answer), `idle` and `updated_at` (the conversation's last update time).

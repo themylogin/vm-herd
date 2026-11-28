@@ -12,7 +12,8 @@ from vm_herd.models import Vm
 
 DEBUG_LINE = (
     "Provisioning 172.30.0.13: 192.168.0.3:/srv/vm-herd/workdir/truenas/box on /root/work, "
-    "192.168.0.3:/home/themylogin/Dev/.claude on /root/.claude, key /ssh/id_rsa.pub"
+    "192.168.0.3:/home/themylogin/Dev/.claude on /root/.claude, key /ssh/id_rsa.pub, "
+    "control key /ssh/control-codeg/id_rsa.pub"
 )
 
 

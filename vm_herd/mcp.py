@@ -216,10 +216,10 @@ def create_mcp(context: Context, codeg_for: Callable[[str], Codeg], poll_seconds
 
     @mcp.tool()
     async def list_sessions(vm_id: int) -> Sessions:
-        """List the codeg agent sessions of a VM."""
+        """List the codeg agent sessions in the open tabs of a VM, in tab order."""
         vm, codeg = await vm_with_codeg(vm_id)
         with codeg_errors():
-            conversations = await codeg.list_conversations()
+            conversations = await codeg.open_tab_conversations()
         return {
             "sessions": [
                 {
@@ -238,7 +238,7 @@ def create_mcp(context: Context, codeg_for: Callable[[str], Codeg], poll_seconds
     async def create_session(
         vm_id: int, prompt: str, model: Model | None = None, effort: Effort | None = None
     ) -> CreatedSession:
-        """Start a claude_code agent session in the work directory of a VM and send it the prompt.
+        """Start a claude_code agent session in the work directory of a VM, send it the prompt and open its codeg tab.
 
         Returns at once with the session id; use get_session_status or wait_for_session to follow it.
         """
@@ -255,8 +255,9 @@ def create_mcp(context: Context, codeg_for: Callable[[str], Codeg], poll_seconds
             connection_id = await codeg.connect("claude_code", vm.workdir, "bypassPermissions", config_values)
             await codeg.prompt(connection_id, prompt, folder_id)
             conversation_id = await codeg.conversation_of(connection_id)
-        if conversation_id is None:
-            raise ToolError(f"codeg on VM {vm.name!r} created no conversation for connection {connection_id}")
+            if conversation_id is None:
+                raise ToolError(f"codeg on VM {vm.name!r} created no conversation for connection {connection_id}")
+            await codeg.open_tab(folder_id, conversation_id)
         return {"id": conversation_id}
 
     @mcp.tool()

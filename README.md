@@ -12,7 +12,7 @@ Right-click a VM tab and choose "Delete" to remove a VM. A dialog asks "Delete <
 
 When an action from the right-click menu, "Refresh" or "Provision again" fails, a dialog titled "Error" shows the message.
 
-When a started VM gets its IP and was never provisioned, vm-herd provisions it. It runs the Ansible playbook in `ansible/` against the VM as `root` with the SSH key from `.env`. A VM that just booted often refuses SSH for a while, so the playbook first tries to connect every 2 seconds for up to 300 seconds. When no connection succeeds in that time, the run fails. Then the playbook puts two NFS mounts into `/etc/fstab` of the VM: the work directory of the VM at the template `workdir`, and `CLAUDE_DIR` at `/root/.claude`. systemd mounts them on first access, so a workstation that is down at boot delays the mount and does not block the boot. Then the playbook unpacks `contrib/codeg/codeg.tar` and `contrib/claude-agent-acp/claude-agent-acp.tar` at `/` on the VM. It writes `/etc/claude-code/managed-settings.json` with `permissions.defaultMode` set to `bypassPermissions`, so a new codeg chat starts in "Bypass permissions". Your browser remembers the mode you last picked on a VM, and that pick wins for later chats on that VM. Then it installs `codeg-server.service`, which runs `/opt/codeg/codeg-server` with `CODEG_BEARER` as its token, starts at boot and restarts after a crash. Finally the playbook sets up the codeg workspace through the codeg API on the VM: it waits until `/api/health` answers, opens the work directory as a codeg folder, sets the environment of the `claude_code` agent (`CLAUDE_CODE_ATTRIBUTION_HEADER=0`, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`, `CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS=1`, `IS_SANDBOX=1`) and lets codeg detect the installed claude-agent-acp version. Each of these steps runs only when codeg does not hold the value yet. While the run is active, the right-click menu of the VM shows a spinner with "Provisioning". Afterwards it shows a green checkmark with "Provisioned" or a red cross with "Provision failed". Click the item to see the output of the run in a dialog. The dialog has a "Close" button and a "Provision again" button that runs the playbook once more. vm-herd stores the state and the output of the last run in the database. A VM that was never provisioned has no item, and a stopped VM has no item either. A later start of a provisioned VM does not run the playbook again. When the first successful run ends and the tab of the VM is current, the page reloads the codeg frame of the VM.
+When a started VM gets its IP and was never provisioned, vm-herd provisions it. It runs the Ansible playbook in `ansible/` against the VM as `root` with the SSH key from `.env`. A VM that just booted often refuses SSH for a while, so the playbook first tries to connect every 2 seconds for up to 300 seconds. When no connection succeeds in that time, the run fails. Then the playbook adds the key `CONTROL_CODEG_DATA_DIR/.ssh/id_rsa.pub` to `/root/.ssh/authorized_keys` of the VM, so the control codeg can log in. Then the playbook puts two NFS mounts into `/etc/fstab` of the VM: the work directory of the VM at the template `workdir`, and `CLAUDE_DIR` at `/root/.claude`. systemd mounts them on first access, so a workstation that is down at boot delays the mount and does not block the boot. Then the playbook unpacks `contrib/codeg/codeg.tar` and `contrib/claude-agent-acp/claude-agent-acp.tar` at `/` on the VM. It writes `/etc/claude-code/managed-settings.json` with `permissions.defaultMode` set to `bypassPermissions`, so a new codeg chat starts in "Bypass permissions". Your browser remembers the mode you last picked on a VM, and that pick wins for later chats on that VM. Then it installs `codeg-server.service`, which runs `/opt/codeg/codeg-server` with `CODEG_BEARER` as its token, starts at boot and restarts after a crash. Finally the playbook sets up the codeg workspace through the codeg API on the VM: it waits until `/api/health` answers, opens the work directory as a codeg folder, sets the environment of the `claude_code` agent (`CLAUDE_CODE_ATTRIBUTION_HEADER=0`, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`, `CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS=1`, `IS_SANDBOX=1`) and lets codeg detect the installed claude-agent-acp version. Each of these steps runs only when codeg does not hold the value yet. While the run is active, the right-click menu of the VM shows a spinner with "Provisioning". Afterwards it shows a green checkmark with "Provisioned" or a red cross with "Provision failed". Click the item to see the output of the run in a dialog. The dialog has a "Close" button and a "Provision again" button that runs the playbook once more. vm-herd stores the state and the output of the last run in the database. A VM that was never provisioned has no item, and a stopped VM has no item either. A later start of a provisioned VM does not run the playbook again. When the first successful run ends and the tab of the VM is current, the page reloads the codeg frame of the VM.
 
 ## Run
 
@@ -30,6 +30,8 @@ SSH_KEY=/home/themylogin/.ssh/id_rsa
 SSH_PUB_KEY=/home/themylogin/.ssh/id_rsa.pub
 HOST_IP=192.168.0.3
 CLAUDE_DIR=/home/themylogin/Dev/.claude
+CONTROL_CODEG_PORT=3082
+CONTROL_CODEG_DATA_DIR=/home/themylogin/Dev/.vm-herd/control-codeg
 ```
 
 Use your own user and group ids for `UID` and `GID`. The backend, the migration and the seed run as root, so the delete of a VM removes the files that the VM's `root` wrote into its work directory. A new work directory, `workdir/<organization>` and `workdir` get the owner `UID`/`GID`. The database belongs to root. Every vm-herd-fs mount shows its files as this user and group. `SSH_KEY` and `SSH_PUB_KEY` are the key pair that opens `root` on the VMs. Compose mounts both files read-only into the backend. `HOST_IP` is the address of this machine as the VMs see it. `CLAUDE_DIR` is an absolute path on this machine; the VMs mount it at `/root/.claude`. `MCP_BEARER` is the token of the MCP server. Export `DATA_DIR` and `CLAUDE_DIR` over NFS to the VM network yourself; vm-herd does not do that.
@@ -93,8 +95,8 @@ The server offers these tools:
 - `list_templates(organization_id)`: the templates of an organization, with their default sizes.
 - `list_vms(organization_id?)`: the VMs, of one organization when you give `organization_id`.
 - `create_vm(organization_id, name, template, cpus, memory, disks, disk_size)`: does what the `+` button does. `memory` is in MB, `disk_size` in GB.
-- `list_sessions(vm_id)`: the codeg conversations of a VM.
-- `create_session(vm_id, prompt, model?, effort?)`: starts a `claude_code` agent in the work directory of the VM and sends it the prompt. It returns the session id at once.
+- `list_sessions(vm_id)`: the codeg conversations in the open tabs of a VM, in tab order.
+- `create_session(vm_id, prompt, model?, effort?)`: starts a `claude_code` agent in the work directory of the VM, sends it the prompt and opens an inactive codeg tab for it after the other tabs. It returns the session id at once.
 - `get_session_status(vm_id, session_id)`: tells whether the agent works, waits for a permission, or is idle.
 - `wait_for_session(vm_id, session_id, timeout_seconds?)`: waits until the session is idle or waits for a permission. The default timeout is 120 seconds, the maximum is 300. Call it again while `timed_out` is `true`.
 - `read_message(vm_id, session_id, index)`: one message of the session. `index` starts at 0. `message_count` tells how many messages exist.
@@ -104,6 +106,18 @@ The server offers these tools:
 `model` is one of `opus`, `fable`, `sonnet` and `haiku`. `effort` is one of `low`, `medium`, `high`, `xhigh` and `max`. Each session runs in "Bypass permissions".
 
 A session is idle when its turn ended and no tool call of the agent runs. A background task of the agent can wake the agent again later, and then the session is no longer idle. vm-herd cannot see such a task while it runs. Tell a session agent to wait for its background tasks before it reports that it is done.
+
+## Control codeg
+
+The service `control-codeg` runs codeg on this machine, so one agent can control the VMs. Its workspace is on `http://localhost:CONTROL_CODEG_PORT/`, and its token is `CODEG_BEARER`. The image holds the same `contrib/` archives as the VMs. Rebuild it with `docker compose up -d --build` after you replace an archive.
+
+Compose mounts `CONTROL_CODEG_DATA_DIR` at `/root` in the container. The codeg database, `/root/.claude.json` and every other file of `root` stay there after a rebuild. Compose mounts `CLAUDE_DIR` at `/root/.claude`, as the VMs do, so the control codeg shares the login and the history of the VM agents. Docker creates an empty root-owned `.claude` directory in `CONTROL_CODEG_DATA_DIR` for this mount.
+
+Put the SSH key pair of the control codeg into `CONTROL_CODEG_DATA_DIR/.ssh`: `id_rsa` with mode `0600` and `id_rsa.pub`. Compose mounts this directory read-only into the backend, and each provision run authorizes `id_rsa.pub` for `root` on the VM. A provision run fails while `id_rsa.pub` is missing. A VM that was provisioned before you added the key gets it only after "Provision again". Then the agent can run `ssh root@<VM IP>`. The agent does not know the host keys of the VMs; tell it to pass `-o StrictHostKeyChecking=accept-new`.
+
+On each start, the container registers the MCP server of vm-herd for Claude Code under the name `vm-herd`, with `MCP_BEARER` as its token. A chat in the control codeg has the tools of the [MCP server](#mcp-server). New chats start in "Bypass permissions". After each `docker compose up`, the one-shot service `control-codeg-setup` sets the `claude_code` environment and the installed version in the control codeg, as the playbook does on a VM.
+
+Do not add MCP servers in the codeg settings page. codeg then also writes `enabledPlugins` into `CLAUDE_DIR/settings.json`, and every VM sees it. This also applies to the codeg of each VM.
 
 ## Check
 
@@ -122,10 +136,11 @@ docker compose -f compose.yaml -f compose.e2e.yaml down -v
 
 ## New codeg version
 
-`vm_herd/codeg.py` and the codeg tasks at the end of `ansible/playbook.yml` are the only code that calls codeg. Both target codeg 0.42.0. For a new version:
+`vm_herd/codeg.py`, `ansible/codeg-agent.yml` and the folder tasks at the end of `ansible/playbook.yml` are the only code that calls codeg. Both target codeg 0.42.0. For a new version:
 
 1. Record the responses of `list_opened_tabs` and `list_all_conversations` into a new `tests/codeg_<version>/` directory.
 2. Point `tests/test_codeg.py` to it and adapt `vm_herd/codeg.py`.
 3. Run the check command.
 4. On a VM with the new codeg, call `health`, `list_open_folder_details` and `acp_list_agents` with `curl` and adapt the playbook tasks to the fields they return.
 5. On that VM, open a new `claude_code` chat in a private browser window and check that the mode picker shows "Bypass permissions".
+6. Check that the `claude` path in `control-codeg/start.sh` exists in the new `claude-agent-acp.tar`, and run `docker compose up -d --build`. `docker compose logs control-codeg` must show "Added HTTP MCP server vm-herd".

@@ -11,7 +11,12 @@ from vm_herd.vm_herd_fs import BindJson, FallbackJson, MountJson, MountType, Ove
 from vm_herd.vm_herd_vm import DaemonTemplateJson, MachineJson, VmHerdVm
 
 ANSIBLE = AnsibleConfig(
-    "tests/ansible/playbook.yml", "/ssh/id_rsa", "/ssh/id_rsa.pub", "192.168.0.3", "/home/themylogin/Dev/.claude"
+    "tests/ansible/playbook.yml",
+    "/ssh/id_rsa",
+    "/ssh/id_rsa.pub",
+    "192.168.0.3",
+    "/home/themylogin/Dev/.claude",
+    "/ssh/control-codeg/id_rsa.pub",
 )
 
 

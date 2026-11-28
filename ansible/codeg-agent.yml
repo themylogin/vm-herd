@@ -1,0 +1,48 @@
+- name: Wait for the codeg server
+  ansible.builtin.uri:
+    url: "{{ codeg_api }}/health"
+    method: POST
+    headers: "{{ codeg_headers }}"
+  register: health
+  until: health.status == 200
+  retries: 30
+  delay: 2
+
+- name: Read the codeg agents
+  ansible.builtin.uri:
+    url: "{{ codeg_api }}/acp_list_agents"
+    method: POST
+    body_format: json
+    body: {}
+    headers: "{{ codeg_headers }}"
+  register: agents
+  changed_when: false
+
+- name: Pick the claude_code agent
+  ansible.builtin.set_fact:
+    claude_agent: "{{ agents.json | selectattr('agent_type', '==', 'claude_code') | first }}"
+
+- name: Set the claude_code environment in codeg
+  ansible.builtin.uri:
+    url: "{{ codeg_api }}/acp_update_agent_env"
+    method: POST
+    body_format: json
+    body:
+      agentType: claude_code
+      enabled: true
+      env: "{{ claude_env }}"
+      modelProviderId: null
+    headers: "{{ codeg_headers }}"
+  when: claude_agent.env != claude_env
+  changed_when: true
+
+- name: Detect the claude_code version in codeg
+  ansible.builtin.uri:
+    url: "{{ codeg_api }}/acp_detect_agent_local_version"
+    method: POST
+    body_format: json
+    body:
+      agentType: claude_code
+    headers: "{{ codeg_headers }}"
+  when: claude_agent.installed_version is none
+  changed_when: true

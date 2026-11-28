@@ -1,20 +1,19 @@
 - hosts: all
   gather_facts: false
+  vars_files:
+    - codeg-vars.yml
   vars:
-    codeg_token: "{{ lookup('ansible.builtin.env', 'CODEG_BEARER') }}"
     codeg_api: http://127.0.0.1:3080/api
-    codeg_headers:
-      Authorization: "Bearer {{ codeg_token }}"
-    claude_env:
-      CLAUDE_CODE_ATTRIBUTION_HEADER: "0"
-      CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1"
-      CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS: "1"
-      IS_SANDBOX: "1"
   tasks:
     - name: Wait for SSH
       ansible.builtin.wait_for_connection:
         sleep: 2
         timeout: 300
+
+    - name: Authorize the control codeg key
+      ansible.posix.authorized_key:
+        user: root
+        key: "{{ lookup('ansible.builtin.file', control_codeg_ssh_pub_key) }}"
 
     - name: Mount the work directory
       ansible.posix.mount:
@@ -70,15 +69,8 @@
         state: started
         daemon_reload: true
 
-    - name: Wait for the codeg server
-      ansible.builtin.uri:
-        url: "{{ codeg_api }}/health"
-        method: POST
-        headers: "{{ codeg_headers }}"
-      register: health
-      until: health.status == 200
-      retries: 30
-      delay: 2
+    - name: Set up the claude_code agent in codeg
+      ansible.builtin.import_tasks: codeg-agent.yml
 
     - name: Read the codeg folders
       ansible.builtin.uri:
@@ -99,45 +91,6 @@
           path: "{{ workdir }}"
         headers: "{{ codeg_headers }}"
       when: workdir not in folders.json | map(attribute='path')
-      changed_when: true
-
-    - name: Read the codeg agents
-      ansible.builtin.uri:
-        url: "{{ codeg_api }}/acp_list_agents"
-        method: POST
-        body_format: json
-        body: {}
-        headers: "{{ codeg_headers }}"
-      register: agents
-      changed_when: false
-
-    - name: Pick the claude_code agent
-      ansible.builtin.set_fact:
-        claude_agent: "{{ agents.json | selectattr('agent_type', '==', 'claude_code') | first }}"
-
-    - name: Set the claude_code environment in codeg
-      ansible.builtin.uri:
-        url: "{{ codeg_api }}/acp_update_agent_env"
-        method: POST
-        body_format: json
-        body:
-          agentType: claude_code
-          enabled: true
-          env: "{{ claude_env }}"
-          modelProviderId: null
-        headers: "{{ codeg_headers }}"
-      when: claude_agent.env != claude_env
-      changed_when: true
-
-    - name: Detect the claude_code version in codeg
-      ansible.builtin.uri:
-        url: "{{ codeg_api }}/acp_detect_agent_local_version"
-        method: POST
-        body_format: json
-        body:
-          agentType: claude_code
-        headers: "{{ codeg_headers }}"
-      when: claude_agent.installed_version is none
       changed_when: true
 
   handlers:

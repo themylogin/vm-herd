@@ -25,10 +25,35 @@ services:
       - ${DATA_DIR:?}:/data
       - ${SSH_KEY:?}:/ssh/id_rsa:ro
       - ${SSH_PUB_KEY:?}:/ssh/id_rsa.pub:ro
+      - ${CONTROL_CODEG_DATA_DIR:?}/.ssh:/ssh/control-codeg:ro
       - ./contrib:/app/contrib:ro
     depends_on:
       migrate:
         condition: service_completed_successfully
+
+  control-codeg:
+    build:
+      context: .
+      target: control-codeg
+    environment:
+      CODEG_TOKEN: ${CODEG_BEARER:?}
+      CODEG_STATIC_DIR: /opt/codeg/web
+      MCP_BEARER: ${MCP_BEARER:?}
+    volumes:
+      - ${CONTROL_CODEG_DATA_DIR:?}:/root
+      - ${CLAUDE_DIR:?}:/root/.claude
+    ports:
+      - "${CONTROL_CODEG_PORT:?}:3080"
+    restart: unless-stopped
+
+  control-codeg-setup:
+    build: *runtime
+    command: ["ansible-playbook", "-i", "localhost,", "ansible/control-codeg.yml"]
+    environment:
+      CODEG_BEARER: ${CODEG_BEARER:?}
+    depends_on:
+      control-codeg:
+        condition: service_started
 
   frontend:
     build: frontend

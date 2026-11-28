@@ -33,6 +33,68 @@ async def test_open_tab_statuses_joins_open_tabs_with_conversations() -> None:
 
 
 @pytest.mark.anyio
+async def test_open_tab_conversations_lists_conversations_in_tab_order() -> None:
+    requests: list[httpx2.Request] = []
+    async with httpx2.AsyncClient(transport=recorded_codeg(requests)) as http:
+        conversations = await Codeg("192.168.0.254", "secret", http).open_tab_conversations()
+
+    assert [(conversation["id"], conversation["title"]) for conversation in conversations] == [
+        (9, "FUSE filesystem instead of bindfs"),
+        (10, "Tab interface HTML proof of concept"),
+    ]
+
+
+@pytest.mark.anyio
+async def test_open_tab_appends_an_inactive_tab_and_retries_a_refused_save() -> None:
+    saves: list[dict[str, object]] = []
+    versions = iter([88, 89])
+
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        if request.url.path == "/api/list_opened_tabs":
+            tab = {
+                "id": 486,
+                "folder_id": 1,
+                "conversation_id": 8,
+                "agent_type": "claude_code",
+                "position": 0,
+                "is_active": True,
+                "is_pinned": True,
+            }
+            return httpx2.Response(200, json={"items": [tab], "version": next(versions)})
+        saves.append(json.loads(request.content))
+        return httpx2.Response(200, json={"accepted": len(saves) == 2, "version": 90, "tabs": []})
+
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(handle)) as http:
+        await Codeg("192.168.0.254", "secret", http).open_tab(1, 10)
+
+    assert [save["expectedVersion"] for save in saves] == [88, 89]
+    assert saves[1] == {
+        "expectedVersion": 89,
+        "origin": "vm-herd",
+        "items": [
+            {
+                "id": 486,
+                "folder_id": 1,
+                "conversation_id": 8,
+                "agent_type": "claude_code",
+                "position": 0,
+                "is_active": True,
+                "is_pinned": True,
+            },
+            {
+                "id": 0,
+                "folder_id": 1,
+                "conversation_id": 10,
+                "agent_type": "claude_code",
+                "position": 1,
+                "is_active": False,
+                "is_pinned": False,
+            },
+        ],
+    }
+
+
+@pytest.mark.anyio
 async def test_every_request_carries_the_bearer_token() -> None:
     requests: list[httpx2.Request] = []
     async with httpx2.AsyncClient(transport=recorded_codeg(requests)) as http:

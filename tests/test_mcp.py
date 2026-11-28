@@ -53,6 +53,12 @@ class FakeCodeg(Codeg):
         self.connect_error: Exception | None = None
         self.calls: list[tuple[str, Any]] = []
 
+    async def open_tab_conversations(self) -> list[Conversation]:
+        return [self.conversations[1]]
+
+    async def open_tab(self, folder_id: int, conversation_id: int) -> None:
+        self.calls.append(("open_tab", (folder_id, conversation_id)))
+
     async def list_conversations(self) -> list[Conversation]:
         if self.timeline:
             status, snapshot = self.timeline[min(self.reads, len(self.timeline) - 1)]
@@ -230,16 +236,18 @@ async def test_list_sessions(context: Context) -> None:
     async with Client(create_mcp(context, lambda ip: FakeCodeg()), raise_exceptions=True) as client:
         result = await client.call_tool("list_sessions", {"vm_id": 1})
 
-    assert result.structured_content is not None
-    assert result.structured_content["sessions"][0] == {
-        "id": 9,
-        "title": "FUSE filesystem instead of bindfs",
-        "status": "pending_review",
-        "agent_type": "claude_code",
-        "created_at": "2026-11-25T20:52:35.309613655Z",
-        "updated_at": "2026-11-25T23:34:06.590282515Z",
+    assert result.structured_content == {
+        "sessions": [
+            {
+                "id": 11,
+                "title": "Run the tests",
+                "status": "in_progress",
+                "agent_type": "claude_code",
+                "created_at": "2026-11-28T13:40:00.000000000Z",
+                "updated_at": "2026-11-28T13:48:10.589121644Z",
+            }
+        ]
     }
-    assert len(result.structured_content["sessions"]) == 2
 
 
 @pytest.mark.anyio
@@ -281,8 +289,10 @@ async def test_create_session(context: Context) -> None:
     assert codeg.calls == [
         ("connect", ("claude_code", "/root/work", "bypassPermissions", {}, None)),
         ("prompt", ("3e49debf", "Run the tests", 1, None)),
+        ("open_tab", (1, 12)),
         ("connect", ("claude_code", "/root/work", "bypassPermissions", {"model": "sonnet", "effort": "high"}, None)),
         ("prompt", ("3e49debf", "Run the tests", 1, None)),
+        ("open_tab", (1, 12)),
     ]
 
 

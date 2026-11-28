@@ -33,6 +33,7 @@ class AnsibleConfig:
     ssh_pub_key: str
     host_ip: str
     claude_dir: str
+    control_codeg_ssh_pub_key: str
 
 
 @dataclass

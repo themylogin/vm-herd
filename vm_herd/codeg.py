@@ -7,11 +7,22 @@ ConversationStatus = Literal["in_progress", "pending_review", "completed", "canc
 
 
 class OpenedTab(TypedDict):
+    id: int
+    folder_id: int
     conversation_id: int | None
+    agent_type: str
+    position: int
+    is_active: bool
+    is_pinned: bool
 
 
 class OpenedTabsSnapshot(TypedDict):
     items: list[OpenedTab]
+    version: int
+
+
+class SavedTabs(TypedDict):
+    accepted: bool
 
 
 class Conversation(TypedDict):
@@ -86,12 +97,36 @@ class Codeg:
         response.raise_for_status()
         return response.json()
 
-    async def open_tab_statuses(self) -> list[ConversationStatus]:
+    async def open_tab_conversations(self) -> list[Conversation]:
         tabs: OpenedTabsSnapshot = await self.call("list_opened_tabs", {})
         # Without includeChildren codeg hides delegate sub-sessions, and those can sit in open tabs.
         conversations: list[Conversation] = await self.call("list_all_conversations", {"includeChildren": True})
-        status_by_id = {conversation["id"]: conversation["status"] for conversation in conversations}
-        return [status_by_id[tab["conversation_id"]] for tab in tabs["items"] if tab["conversation_id"] in status_by_id]
+        by_id = {conversation["id"]: conversation for conversation in conversations}
+        return [by_id[tab["conversation_id"]] for tab in tabs["items"] if tab["conversation_id"] in by_id]
+
+    async def open_tab_statuses(self) -> list[ConversationStatus]:
+        return [conversation["status"] for conversation in await self.open_tab_conversations()]
+
+    async def open_tab(self, folder_id: int, conversation_id: int) -> None:
+        while True:
+            tabs: OpenedTabsSnapshot = await self.call("list_opened_tabs", {})
+            # codeg gives every saved tab a new id, so a new tab can carry any id.
+            tab: OpenedTab = {
+                "id": 0,
+                "folder_id": folder_id,
+                "conversation_id": conversation_id,
+                "agent_type": "claude_code",
+                "position": len(tabs["items"]),
+                "is_active": False,
+                "is_pinned": False,
+            }
+            # The save replaces all tabs. codeg refuses it when a browser saved its tabs after our read.
+            saved: SavedTabs = await self.call(
+                "save_opened_tabs",
+                {"expectedVersion": tabs["version"], "origin": "vm-herd", "items": [*tabs["items"], tab]},
+            )
+            if saved["accepted"]:
+                return
 
     async def list_conversations(self) -> list[Conversation]:
         conversations: list[Conversation] = await self.call("list_all_conversations", {})
