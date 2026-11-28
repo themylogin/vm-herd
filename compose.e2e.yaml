@@ -44,6 +44,7 @@ services:
       CODEG_BEARER: e2e-secret
     ports: !reset []
     volumes: !reset []
+    depends_on: !reset []
 
   frontend:
     ports: !reset []

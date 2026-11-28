@@ -44,8 +44,20 @@ COPY vm_herd vm_herd
 COPY tests tests
 CMD ["pytest", "tests/e2e", "--base-url", "http://frontend"]
 
-FROM node:24-bookworm-slim AS control-codeg
-RUN apt-get update && apt-get install -y --no-install-recommends openssh-client git ca-certificates
+FROM node:24-bookworm-slim AS control-codeg-backend
+RUN apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+      openssh-client \
+      git \
+      ca-certificates \
+      curl \
+      python3 \
+      python3-httpx \
+      python3-paramiko \
+      python3-yaml \
+      python3-websocket \
+      axel \
+ && rm -rf /var/lib/apt/lists/*
 ADD contrib/codeg/codeg.tar /
 ADD contrib/claude-agent-acp/claude-agent-acp.tar /
 RUN mkdir -p /etc/claude-code \
@@ -53,3 +65,6 @@ RUN mkdir -p /etc/claude-code \
     && chmod 0644 /etc/claude-code/managed-settings.json
 COPY control-codeg/start.sh /usr/local/bin/control-codeg-start
 CMD ["control-codeg-start"]
+
+FROM nginx:alpine AS control-codeg
+COPY control-codeg/nginx.conf /etc/nginx/conf.d/default.conf

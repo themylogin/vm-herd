@@ -110,7 +110,32 @@ A session is idle when its turn ended and no tool call of the agent runs. A back
 
 ## Control codeg
 
-The service `control-codeg` runs codeg on this machine, so one agent can control the VMs. Its workspace is on `http://localhost:CONTROL_CODEG_PORT/`, and its token is `CODEG_BEARER`. The image holds the same `contrib/` archives as the VMs. Rebuild it with `docker compose up -d --build` after you replace an archive.
+The control codeg runs codeg on this machine, so one agent can control the VMs. Its workspace is on `http://localhost:CONTROL_CODEG_PORT/`, and its token is `CODEG_BEARER`. The image holds the same `contrib/` archives as the VMs. Rebuild it with `docker compose up -d --build` after you replace an archive.
+
+Two services make up the control codeg. `control-codeg-backend` runs codeg and publishes no port. `control-codeg` is an nginx that publishes `CONTROL_CODEG_PORT` and forwards every request, WebSockets included, to codeg. It also listens on port 3080 in the Compose network. codeg, the nginx and the backend share the internal Docker network `control-codeg`, so the MCP server and the polling of the backend work on it. codeg reaches everything else through one more network, `control-codeg-outside`. In `compose.yaml` it is a plain bridge network, so the traffic leaves through this machine.
+
+To give the agents another way out, redefine `control-codeg-outside` in `compose.override.yaml`. This example makes it an ipvlan network in VLAN 30 of the interface `enp3s0`, so the router of the VLAN decides what the agents reach:
+
+```yaml
+services:
+  control-codeg-backend:
+    networks:
+      control-codeg-outside:
+        ipv4_address: 192.168.30.20
+
+networks:
+  control-codeg-outside:
+    driver: ipvlan
+    driver_opts:
+      parent: enp3s0.30
+      ipvlan_mode: l2
+    ipam:
+      config:
+        - subnet: 192.168.30.0/24
+          gateway: 192.168.30.1
+```
+
+Docker gives an ipvlan container no DHCP lease, so pick an address that the DHCP server of the VLAN does not hand out. The container cannot reach this machine through the parent interface. Use ipvlan, not macvlan, when VMs of this machine are bridged onto the same parent: a macvlan container has its own MAC address, and the frames of these VMs never reach it. The VMs must be reachable from the VLAN for `ssh`. Docker does not change the driver of an existing network, so run `docker compose down` before the first `docker compose up` with the new override.
 
 The "Control" tab opens the control codeg in vm-herd. It is the first of the organization tabs. While it is selected, the page shows no VM tabs and shows `CONTROL_CODEG_URL/workspace` in a frame. `CONTROL_CODEG_URL` is the address of the control codeg as your browser sees it. A switch to an organization and back does not reload the frame. The tab shows the same spinner and green checkmark as a VM tab. The backend gets this state from `http://control-codeg:3080` in the Compose network, not from `CONTROL_CODEG_URL`. The Control tab has no right-click menu, and you cannot drag it or move an organization tab before it. vm-herd does not store a click on it, so a reload opens the last organization you clicked.
 
@@ -146,4 +171,4 @@ docker compose -f compose.yaml -f compose.e2e.yaml down -v
 3. Run the check command.
 4. On a VM with the new codeg, call `health`, `list_open_folder_details` and `acp_list_agents` with `curl` and adapt the playbook tasks to the fields they return.
 5. On that VM, open a new `claude_code` chat in a private browser window and check that the mode picker shows "Bypass permissions".
-6. Check that the `claude` path in `control-codeg/start.sh` exists in the new `claude-agent-acp.tar`, and run `docker compose up -d --build`. `docker compose logs control-codeg` must show "Added HTTP MCP server vm-herd".
+6. Check that the `claude` path in `control-codeg/start.sh` exists in the new `claude-agent-acp.tar`, and run `docker compose up -d --build`. `docker compose logs control-codeg-backend` must show "Added HTTP MCP server vm-herd".

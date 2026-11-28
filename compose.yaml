@@ -28,6 +28,7 @@ services:
       - ${SSH_PUB_KEY:?}:/ssh/id_rsa.pub:ro
       - ${CONTROL_CODEG_DATA_DIR:?}/.ssh:/ssh/control-codeg:ro
       - ./contrib:/app/contrib:ro
+    networks: [default, control-codeg]
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -36,6 +37,17 @@ services:
     build:
       context: .
       target: control-codeg
+    networks: [default, control-codeg]
+    ports:
+      - "${CONTROL_CODEG_PORT:?}:3080"
+    restart: unless-stopped
+    depends_on:
+      - control-codeg-backend
+
+  control-codeg-backend:
+    build:
+      context: .
+      target: control-codeg-backend
     environment:
       CODEG_TOKEN: ${CODEG_BEARER:?}
       CODEG_STATIC_DIR: /opt/codeg/web
@@ -43,8 +55,7 @@ services:
     volumes:
       - ${CONTROL_CODEG_DATA_DIR:?}:/root
       - ${CLAUDE_DIR:?}:/root/.claude
-    ports:
-      - "${CONTROL_CODEG_PORT:?}:3080"
+    networks: [control-codeg, control-codeg-outside]
     restart: unless-stopped
 
   control-codeg-setup:
@@ -78,3 +89,8 @@ services:
     build:
       context: .
       target: test
+
+networks:
+  control-codeg:
+    internal: true
+  control-codeg-outside: {}
