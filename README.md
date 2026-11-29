@@ -114,7 +114,19 @@ The control codeg runs codeg on this machine, so one agent can control the VMs. 
 
 Two services make up the control codeg. `control-codeg-backend` runs codeg and publishes no port. `control-codeg` is an nginx that publishes `CONTROL_CODEG_PORT` and forwards every request, WebSockets included, to codeg. It also listens on port 3080 in the Compose network. codeg, the nginx and the backend share the internal Docker network `control-codeg`, so the MCP server and the polling of the backend work on it. codeg reaches everything else through one more network, `control-codeg-outside`. In `compose.yaml` it is a plain bridge network, so the traffic leaves through this machine.
 
-To give the agents another way out, redefine `control-codeg-outside` in `compose.override.yaml`. This example makes it an ipvlan network in VLAN 30 of the interface `enp3s0`, so the router of the VLAN decides what the agents reach:
+The "Control" tab opens the control codeg in vm-herd. It is the first of the organization tabs. While it is selected, the page shows no VM tabs and shows `CONTROL_CODEG_URL/workspace` in a frame. `CONTROL_CODEG_URL` is the address of the control codeg as your browser sees it. A switch to an organization and back does not reload the frame. The tab shows the same spinner and green checkmark as a VM tab. The backend gets this state from `http://control-codeg:3080` in the Compose network, not from `CONTROL_CODEG_URL`. The Control tab has no right-click menu, and you cannot drag it or move an organization tab before it. vm-herd does not store a click on it, so a reload opens the last organization you clicked.
+
+Compose mounts `CONTROL_CODEG_DATA_DIR` at `/root` in the container. The codeg database, `/root/.claude.json` and every other file of `root` stay there after a rebuild. Compose mounts `CLAUDE_DIR` at `/root/.claude`, as the VMs do, so the control codeg shares the login and the history of the VM agents. Docker creates an empty root-owned `.claude` directory in `CONTROL_CODEG_DATA_DIR` for this mount.
+
+Put the SSH key pair of the control codeg into `CONTROL_CODEG_DATA_DIR/.ssh`: `id_rsa` with mode `0600` and `id_rsa.pub`. Compose mounts this directory read-only into the backend, and each provision run authorizes `id_rsa.pub` for `root` on the VM. A provision run fails while `id_rsa.pub` is missing. A VM that was provisioned before you added the key gets it only after "Provision again". Then the agent can run `ssh root@<VM IP>`. The agent does not know the host keys of the VMs; tell it to pass `-o StrictHostKeyChecking=accept-new`.
+
+On each start, the container registers the MCP server of vm-herd for Claude Code under the name `vm-herd`, with `MCP_BEARER` as its token. A chat in the control codeg has the tools of the [MCP server](#mcp-server). New chats start in "Bypass permissions". After each `docker compose up`, the one-shot service `control-codeg-setup` sets the `claude_code` environment and the installed version in the control codeg, as the playbook does on a VM.
+
+Do not add MCP servers in the codeg settings page. codeg then also writes `enabledPlugins` into `CLAUDE_DIR/settings.json`, and every VM sees it. This also applies to the codeg of each VM.
+
+### Isolate the control codeg from your LAN
+
+By default, the agents of the control codeg reach every network that this machine reaches. To isolate them from your LAN, redefine `control-codeg-outside` in `compose.override.yaml`. This example puts codeg into VLAN 30 of the interface `enp3s0`, so the router of the VLAN decides what the agents reach. The two extra services give the agents a way back to a few hosts:
 
 ```yaml
 services:
@@ -122,6 +134,38 @@ services:
     networks:
       control-codeg-outside:
         ipv4_address: 192.168.30.20
+
+  control-codeg-host:
+    image: alpine/socat:latest
+    command: ["tcp-listen:8742,fork,reuseaddr", "tcp-connect:host.docker.internal:8742"]
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    networks:
+      control-codeg:
+        aliases: [host.docker.internal]
+      default: {}
+    restart: unless-stopped
+
+  control-codeg-proxy:
+    image: ubuntu/squid:latest
+    user: proxy
+    entrypoint:
+      - sh
+      - -c
+      - |
+        cat > /tmp/squid.conf <<'EOF'
+        http_port 3128
+        acl lan dstdomain jenkins.example.com
+        http_access allow lan
+        http_access deny all
+        cache deny all
+        access_log stdio:/dev/stdout
+        cache_log stdio:/dev/stderr
+        pid_filename none
+        EOF
+        exec squid -N -f /tmp/squid.conf
+    networks: [control-codeg, default]
+    restart: unless-stopped
 
 networks:
   control-codeg-outside:
@@ -135,17 +179,13 @@ networks:
           gateway: 192.168.30.1
 ```
 
-Docker gives an ipvlan container no DHCP lease, so pick an address that the DHCP server of the VLAN does not hand out. The container cannot reach this machine through the parent interface. Use ipvlan, not macvlan, when VMs of this machine are bridged onto the same parent: a macvlan container has its own MAC address, and the frames of these VMs never reach it. The VMs must be reachable from the VLAN for `ssh`. Docker does not change the driver of an existing network, so run `docker compose down` before the first `docker compose up` with the new override.
+`control-codeg-outside` becomes an ipvlan network, and the default route of codeg goes through the gateway of the VLAN. Docker gives an ipvlan container no DHCP lease, so pick an address that the DHCP server of the VLAN does not hand out. Use ipvlan, not macvlan, when VMs of this machine are bridged onto the same parent: a macvlan container has its own MAC address, and the frames of these VMs never reach it. The VMs must be reachable from the VLAN for `ssh`.
 
-The "Control" tab opens the control codeg in vm-herd. It is the first of the organization tabs. While it is selected, the page shows no VM tabs and shows `CONTROL_CODEG_URL/workspace` in a frame. `CONTROL_CODEG_URL` is the address of the control codeg as your browser sees it. A switch to an organization and back does not reload the frame. The tab shows the same spinner and green checkmark as a VM tab. The backend gets this state from `http://control-codeg:3080` in the Compose network, not from `CONTROL_CODEG_URL`. The Control tab has no right-click menu, and you cannot drag it or move an organization tab before it. vm-herd does not store a click on it, so a reload opens the last organization you clicked.
+An ipvlan container cannot reach this machine through the parent interface. `control-codeg-host` forwards one port of this machine, here 8742 of vm-herd-fs, to codeg. It answers to the name `host.docker.internal` on the internal network, so codeg uses `host.docker.internal:8742`. Every other port of this machine stays closed to codeg. Add a service like this for each port that codeg needs.
 
-Compose mounts `CONTROL_CODEG_DATA_DIR` at `/root` in the container. The codeg database, `/root/.claude.json` and every other file of `root` stay there after a rebuild. Compose mounts `CLAUDE_DIR` at `/root/.claude`, as the VMs do, so the control codeg shares the login and the history of the VM agents. Docker creates an empty root-owned `.claude` directory in `CONTROL_CODEG_DATA_DIR` for this mount.
+`control-codeg-proxy` lets codeg reach some hosts through your main LAN, such as a Jenkins server behind the VPN of this machine. It allows only the hosts in the `dstdomain` line and refuses every other request with status 403. Add more names to that line, separated by spaces. codeg does not use the proxy by itself. Set the proxy in the client, for example `curl -x http://control-codeg-proxy:3128 https://jenkins.example.com/`. `docker compose logs control-codeg-proxy` shows each request, with `TCP_DENIED` for a refused one.
 
-Put the SSH key pair of the control codeg into `CONTROL_CODEG_DATA_DIR/.ssh`: `id_rsa` with mode `0600` and `id_rsa.pub`. Compose mounts this directory read-only into the backend, and each provision run authorizes `id_rsa.pub` for `root` on the VM. A provision run fails while `id_rsa.pub` is missing. A VM that was provisioned before you added the key gets it only after "Provision again". Then the agent can run `ssh root@<VM IP>`. The agent does not know the host keys of the VMs; tell it to pass `-o StrictHostKeyChecking=accept-new`.
-
-On each start, the container registers the MCP server of vm-herd for Claude Code under the name `vm-herd`, with `MCP_BEARER` as its token. A chat in the control codeg has the tools of the [MCP server](#mcp-server). New chats start in "Bypass permissions". After each `docker compose up`, the one-shot service `control-codeg-setup` sets the `claude_code` environment and the installed version in the control codeg, as the playbook does on a VM.
-
-Do not add MCP servers in the codeg settings page. codeg then also writes `enabledPlugins` into `CLAUDE_DIR/settings.json`, and every VM sees it. This also applies to the codeg of each VM.
+Docker does not change the driver of an existing network, so run `docker compose down` before the first `docker compose up` with the new override. Docker Compose for Docker 24 does not accept `content` in `configs`, so the Squid config sits in the entrypoint.
 
 ## Check
 
