@@ -17,6 +17,7 @@ from vm_herd import activity, api, ips, machines, mounts, provision
 from vm_herd.codeg import Codeg
 from vm_herd.context import AnsibleConfig, Context
 from vm_herd.mcp import create_mcp
+from vm_herd.organizations import AllowedCommands
 from vm_herd.vm_herd_fs import VmHerdFs
 from vm_herd.vm_herd_vm import VmHerdVm
 
@@ -32,10 +33,11 @@ def create_app(
     codeg_for: Callable[[str], Codeg],
     mcp_bearer: str,
     control_url: str,
+    allowed_commands: AllowedCommands,
 ) -> Starlette:
     engine = create_async_engine(f"sqlite+aiosqlite:///{database_path}")
     sessionmaker = async_sessionmaker(engine, expire_on_commit=False)
-    context = Context(sessionmaker, data_dir, workdir, fs, vm, ansible, control_url)
+    context = Context(sessionmaker, data_dir, workdir, fs, vm, ansible, control_url, allowed_commands)
     mcp = create_mcp(context, codeg_for)
     # nginx sits in front and clients reach it by IP, so a Host allowlist would only reject them.
     mcp_app = mcp.streamable_http_app(

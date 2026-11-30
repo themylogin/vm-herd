@@ -8,7 +8,7 @@ import uvicorn
 from vm_herd.app import create_app
 from vm_herd.codeg import Codeg, ConversationStatus
 from vm_herd.context import AnsibleConfig
-from vm_herd.organizations import load_config, sync_organizations
+from vm_herd.organizations import AllowedCommands, load_config, sync_organizations
 from vm_herd.vm_herd_fs import VmHerdFs
 from vm_herd.vm_herd_vm import VmHerdVm
 
@@ -46,5 +46,6 @@ app = create_app(
     lambda ip: Codeg(ip, token, http),
     os.environ["MCP_BEARER"],
     os.environ["CONTROL_CODEG_URL"],
+    AllowedCommands(os.environ["CONFIG_PATH"]),
 )
 uvicorn.run(app, host="0.0.0.0", port=8000)

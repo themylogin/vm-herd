@@ -9,12 +9,22 @@ from vm_herd import ips, provision
 from vm_herd.context import Context, VmJson
 from vm_herd.jsonrpc import JsonRpcError
 from vm_herd.models import Vm
+from vm_herd.organizations import AllowedCommands
 
 
 def context_for(database_path: str, vm: FakeVmHerdVm) -> Context:
     engine = create_async_engine(f"sqlite+aiosqlite:///{database_path}")
     sessionmaker = async_sessionmaker(engine, expire_on_commit=False)
-    return Context(sessionmaker, "/srv/vm-herd", "/tmp/workdir", FakeVmHerdFs(), vm, ANSIBLE, "http://192.168.0.3:3082")
+    return Context(
+        sessionmaker,
+        "/srv/vm-herd",
+        "/tmp/workdir",
+        FakeVmHerdFs(),
+        vm,
+        ANSIBLE,
+        "http://192.168.0.3:3082",
+        AllowedCommands("/nonexistent/config.yaml"),
+    )
 
 
 def seed(database_path: str, ip: str | None, provision_state: str | None = None) -> None:

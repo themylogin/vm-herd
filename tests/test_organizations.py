@@ -9,7 +9,7 @@ import yaml
 
 from tests.conftest import add_organization
 from vm_herd.models import Organization
-from vm_herd.organizations import load_config, sync_organizations
+from vm_herd.organizations import AllowedCommands, Config, load_config, sync_organizations
 
 EXAMPLE = """\
 organizations:
@@ -410,3 +410,71 @@ def test_sync_keeps_the_active_flag(database_path: str, tmp_path: Path) -> None:
 
     with Session(create_engine(f"sqlite:///{database_path}")) as session:
         assert list(session.scalars(select(Organization.active).order_by(Organization.id))) == [False, True]
+
+
+def test_file_without_allowed_commands(tmp_path: Path) -> None:
+    assert load_config(write(tmp_path, EXAMPLE)).allowed_commands == []
+
+
+def test_allowed_commands_split_with_quotes(tmp_path: Path) -> None:
+    text = EXAMPLE + 'allowed_commands:\n  - gh pr list --repo truenas/*\n  - git log --format "%h %s"\n'
+
+    config = load_config(write(tmp_path, text))
+
+    assert [command.text for command in config.allowed_commands] == [
+        "gh pr list --repo truenas/*",
+        'git log --format "%h %s"',
+    ]
+    assert [command.tokens for command in config.allowed_commands] == [
+        ["gh", "pr", "list", "--repo", "truenas/*"],
+        ["git", "log", "--format", "%h %s"],
+    ]
+
+
+@pytest.mark.parametrize(
+    ("entry", "message"),
+    [
+        ('""', "must hold a command"),
+        ('gh pr view "1', "No closing quotation"),
+        ("1", "must be a string"),
+    ],
+)
+def test_invalid_allowed_command_is_rejected(tmp_path: Path, entry: str, message: str) -> None:
+    with pytest.raises(ValidationError, match=f"allowed_commands(.|\\n)*{message}"):
+        load_config(write(tmp_path, EXAMPLE + f"allowed_commands:\n  - {entry}\n"))
+
+
+@pytest.mark.anyio
+async def test_allowed_commands_reload_when_the_file_changes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    loads = 0
+
+    def counting_load(path: str) -> Config:
+        nonlocal loads
+        loads += 1
+        return load_config(path)
+
+    monkeypatch.setattr("vm_herd.organizations.load_config", counting_load)
+    path = write(tmp_path, EXAMPLE + "allowed_commands:\n  - gh pr list --repo truenas/*\n")
+    allowed = AllowedCommands(path)
+
+    first = await allowed.current()
+    unchanged = await allowed.current()
+    loads_after_unchanged = loads
+    write(tmp_path, EXAMPLE + "allowed_commands:\n  - gh pr list --repo iXsystems/*\n  - git status\n")
+    changed = await allowed.current()
+    write(tmp_path, EXAMPLE + 'allowed_commands:\n  - ""\n')
+    with pytest.raises(ValidationError, match="allowed_commands"):
+        await allowed.current()
+    kept = allowed.commands
+
+    assert [command.text for command in first] == ["gh pr list --repo truenas/*"]
+    assert unchanged is first
+    assert loads_after_unchanged == 1
+    assert [command.text for command in changed] == ["gh pr list --repo iXsystems/*", "git status"]
+    assert [command.text for command in kept] == ["gh pr list --repo iXsystems/*", "git status"]
+
+
+@pytest.mark.anyio
+async def test_allowed_commands_missing_file(tmp_path: Path) -> None:
+    with pytest.raises(FileNotFoundError):
+        await AllowedCommands(f"{tmp_path}/config.yaml").current()

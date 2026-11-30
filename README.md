@@ -21,6 +21,7 @@ Put these settings in `.env`:
 ```
 CODEG_BEARER=secret
 MCP_BEARER=other-secret
+GH_TOKEN=ghp_...
 DATA_DIR=/home/themylogin/Dev/.vm-herd
 VM_HERD_FS_URL=http://192.168.0.10:8742
 VM_HERD_VM_URL=http://host.docker.internal:8743
@@ -35,7 +36,7 @@ CONTROL_CODEG_DATA_DIR=/home/themylogin/Dev/.vm-herd/control-codeg
 CONTROL_CODEG_URL=http://192.168.0.3:3082
 ```
 
-Use your own user and group ids for `UID` and `GID`. The backend, the migration and the seed run as root, so the delete of a VM removes the files that the VM's `root` wrote into its work directory. A new work directory, `workdir/<organization>` and `workdir` get the owner `UID`/`GID`. The database belongs to root. Every vm-herd-fs mount shows its files as this user and group. `SSH_KEY` and `SSH_PUB_KEY` are the key pair that opens `root` on the VMs. Compose mounts both files read-only into the backend. `HOST_IP` is the address of this machine as the VMs see it. `CLAUDE_DIR` is an absolute path on this machine; the VMs mount it at `/root/.claude`. `MCP_BEARER` is the token of the MCP server. Export `DATA_DIR` and `CLAUDE_DIR` over NFS to the VM network yourself; vm-herd does not do that.
+Use your own user and group ids for `UID` and `GID`. The backend, the migration and the seed run as root, so the delete of a VM removes the files that the VM's `root` wrote into its work directory. A new work directory, `workdir/<organization>` and `workdir` get the owner `UID`/`GID`. The database belongs to root. Every vm-herd-fs mount shows its files as this user and group. `SSH_KEY` and `SSH_PUB_KEY` are the key pair that opens `root` on the VMs. Compose mounts both files read-only into the backend. `HOST_IP` is the address of this machine as the VMs see it. `CLAUDE_DIR` is an absolute path on this machine; the VMs mount it at `/root/.claude`. `MCP_BEARER` is the token of the MCP server. `GH_TOKEN` is a GitHub token; `gh` in the backend uses it for the `run_command` tool. Export `DATA_DIR` and `CLAUDE_DIR` over NFS to the VM network yourself; vm-herd does not do that.
 
 `contrib/` holds the software that provisioning installs on a VM: `codeg/codeg.tar` with `/opt/codeg`, and `claude-agent-acp/claude-agent-acp.tar` with `/opt/claude-agent-acp` and `/usr/local/bin/claude-agent-acp`. Both archives hold their members under `opt/` and `usr/`, so they unpack at `/`. git ignores them. Compose mounts `contrib` read-only into the backend. Each run copies both archives, about 620 MB, to the VM before it compares them with the installed files. To rebuild an archive, run its playbook from its directory against a VM that has the software installed; the playbook fetches the archive back into the current directory:
 
@@ -78,6 +79,17 @@ A `cattle` organization can have an `overlay`; the [vm-herd-fs README](../vm-her
 
 Any organization can have `mounts`. Each entry mounts the directory `src` of this machine over NFS at `dst` on every VM of the organization. `src` and `dst` are absolute paths, and two entries cannot have the same `dst`. `readonly: true` mounts the directory read-only; the default is `false`. The example gives every TrueNAS VM the git config of `.vm-herd/truenas/git` at `/root/.config/git`. Export each `src` over NFS to the VM network yourself, as you do for `CLAUDE_DIR`. A provision run adds the mounts, so a changed list reaches a provisioned VM only after "Provision again". A run does not remove an entry that you delete from the file. After a change of `readonly`, reboot the VM.
 
+`allowed_commands` is an optional top-level list of command masks for the MCP tool `run_command`:
+
+```yaml
+allowed_commands:
+  - gh pr list --repo truenas/*
+  - gh pr view * --repo truenas/* --comments
+  - gh pr ready * --repo truenas/*
+```
+
+Each mask splits into tokens like a shell line, so quote a token that holds a space. A command matches a mask when it has as many arguments as the mask has tokens, and each argument matches its token. A token without `*` matches only the same text. A `*` matches any text, but never an argument that starts with `-`. So `gh pr view --web --repo truenas/middleware --comments` does not match the second mask. The backend does not start when a mask is empty or has an unbalanced quote. Without the key, `run_command` allows nothing. Before each run, the backend reads the file again when its size or modification time changed, so a new mask needs no restart. An invalid file then gives a tool error, and the last valid list stays. The organizations still change only on a restart.
+
 The daemon mounts only directories that exist. A VM from the seed has no work directory. Create it by hand before you mount that VM, for example `DATA_DIR/workdir/truenas/192.168.0.254`. A pet `dst` must exist too until vm-herd-fs creates it.
 
 Start the stack. The page is on http://localhost:3081/.
@@ -109,6 +121,7 @@ The server offers these tools:
 - `read_message(vm_id, session_id, index)`: one message of the session. `index` starts at 0. `message_count` tells how many messages exist.
 - `send_message(vm_id, session_id, text)`: sends a further prompt to the session.
 - `set_session_options(vm_id, session_id, model?, effort?)`: changes the model or the effort of the session.
+- `run_command(organization, vm_name, command, cwd?)`: runs `command`, a list of arguments, and returns `returncode`, `stdout` and `stderr`. The command must match a mask of `allowed_commands`; otherwise the error lists the masks. `cwd` is a path inside the VM, at or below the template `workdir`; omitted means the `workdir`. The command runs in the backend container, in `DATA_DIR/workdir/<organization>/<vm_name>` plus the rest of `cwd`, so the VM does not need to run. A `cwd` outside the `workdir` is an error that names the `workdir`. A command that runs longer than 120 seconds is killed and gives an error.
 
 `model` is one of `opus`, `fable`, `sonnet` and `haiku`. `effort` is one of `low`, `medium`, `high`, `xhigh` and `max`. Each session runs in "Bypass permissions".
 

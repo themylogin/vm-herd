@@ -1,8 +1,11 @@
+import asyncio
 from collections.abc import Hashable
 import json
+import os
+import shlex
 from typing import Annotated, Any, Literal, Self, TypedDict
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
+from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field, model_validator
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 import yaml
@@ -116,15 +119,49 @@ class OrganizationConfig(BaseModel):
         return self
 
 
+class AllowedCommand(BaseModel):
+    text: str
+    tokens: list[str]
+
+    @classmethod
+    def parse(cls, text: object) -> "AllowedCommand":
+        if not isinstance(text, str):
+            raise ValueError(f"{text!r}: must be a string")
+        try:
+            tokens = shlex.split(text)
+        except ValueError as error:
+            raise ValueError(f"{text!r}: {error}") from error
+        if not tokens:
+            raise ValueError(f"{text!r}: must hold a command")
+        return cls(text=text, tokens=tokens)
+
+
 class Config(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     organizations: dict[str, OrganizationConfig] = Field(min_length=1)
+    allowed_commands: list[Annotated[AllowedCommand, BeforeValidator(AllowedCommand.parse)]] = []
 
 
 def load_config(path: str) -> Config:
     with open(path) as file:
         return Config.model_validate(yaml.load(file, UniqueKeyLoader))
+
+
+class AllowedCommands:
+    def __init__(self, path: str) -> None:
+        self.path = path
+        self.commands: list[AllowedCommand] = []
+        self.signature: tuple[int, int] | None = None
+
+    async def current(self) -> list[AllowedCommand]:
+        stat = await asyncio.to_thread(os.stat, self.path)
+        signature = (stat.st_size, stat.st_mtime_ns)
+        if signature != self.signature:
+            config = await asyncio.to_thread(load_config, self.path)
+            self.commands = config.allowed_commands
+            self.signature = signature
+        return self.commands
 
 
 def sync_organizations(session: Session, config: Config) -> None:

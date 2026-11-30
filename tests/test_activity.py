@@ -11,12 +11,20 @@ from vm_herd import activity, api
 from vm_herd.codeg import ConversationStatus
 from vm_herd.context import Context
 from vm_herd.models import Vm
+from vm_herd.organizations import AllowedCommands
 
 
 def context_for(database_path: str, *running: int) -> Context:
     sessionmaker = async_sessionmaker(create_async_engine(f"sqlite+aiosqlite:///{database_path}"))
     context = Context(
-        sessionmaker, "/srv/vm-herd", "/tmp/workdir", FakeVmHerdFs(), FakeVmHerdVm(), ANSIBLE, "http://192.168.0.3:3082"
+        sessionmaker,
+        "/srv/vm-herd",
+        "/tmp/workdir",
+        FakeVmHerdFs(),
+        FakeVmHerdVm(),
+        ANSIBLE,
+        "http://192.168.0.3:3082",
+        AllowedCommands("/nonexistent/config.yaml"),
     )
     context.running = dict.fromkeys(running, True)
     return context

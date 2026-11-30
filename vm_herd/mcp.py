@@ -1,6 +1,10 @@
 import asyncio
+from asyncio.subprocess import PIPE
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+import posixpath
+import re
+import shlex
 import time
 from typing import Any, Literal, TypedDict
 
@@ -11,11 +15,13 @@ from jsonrpcserver.sentinels import NODATA
 from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from oslash.either import Left
+from pydantic import ValidationError
+from sqlalchemy import select
 
 from vm_herd import api
 from vm_herd.codeg import Codeg, Conversation, ConversationStatus
 from vm_herd.context import Context, VmJson
-from vm_herd.models import Vm
+from vm_herd.models import Organization, Vm
 
 Model = Literal["opus", "fable", "sonnet", "haiku"]
 Effort = Literal["low", "medium", "high", "xhigh", "max"]
@@ -95,6 +101,26 @@ class MessageAt(TypedDict):
     message_count: int
 
 
+class CommandResult(TypedDict):
+    returncode: int
+    stdout: str
+    stderr: str
+
+
+def matches(tokens: list[str], command: list[str]) -> bool:
+    if len(tokens) != len(command):
+        return False
+    for token, argument in zip(tokens, command):
+        if "*" not in token:
+            if token != argument:
+                return False
+        elif argument.startswith("-"):
+            return False
+        elif re.fullmatch(".*".join(map(re.escape, token.split("*"))), argument, re.DOTALL) is None:
+            return False
+    return True
+
+
 def unwrap(result: Result) -> Any:
     # oslash's Either has no public accessor for the value of either side.
     if isinstance(result, Left):
@@ -128,7 +154,9 @@ def codeg_errors() -> Iterator[None]:
         raise ToolError(f"codeg: {error!r}") from error
 
 
-def create_mcp(context: Context, codeg_for: Callable[[str], Codeg], poll_seconds: float = 2) -> MCPServer:
+def create_mcp(
+    context: Context, codeg_for: Callable[[str], Codeg], poll_seconds: float = 2, timeout_seconds: float = 120
+) -> MCPServer:
     mcp = MCPServer("vm-herd")
 
     async def vm_with_codeg(vm_id: int) -> tuple[Vm, Codeg]:
@@ -327,5 +355,57 @@ def create_mcp(context: Context, codeg_for: Callable[[str], Codeg], poll_seconds
                 await codeg.set_config_option(connection_id, "model", model)
             if effort is not None:
                 await codeg.set_config_option(connection_id, "effort", effort)
+
+    @mcp.tool()
+    async def run_command(organization: str, vm_name: str, command: list[str], cwd: str | None = None) -> CommandResult:
+        """Run one of the allowed commands in the work directory of a VM and return its exit code and output.
+
+        command is a list of arguments, without a shell. cwd is a path inside the VM, at or below its work
+        directory; omitted means the work directory. The VM does not need to run.
+        """
+        if not command:
+            raise ToolError("command must hold at least one argument")
+        async with context.sessionmaker() as session:
+            row = await session.scalar(select(Organization).where(Organization.name == organization))
+            if row is None:
+                raise ToolError(f"No organization named {organization!r}")
+            vm = await session.scalar(select(Vm).where(Vm.organization_id == row.id, Vm.name == vm_name))
+            if vm is None:
+                raise ToolError(f"No VM named {vm_name!r} in organization {organization!r}")
+        try:
+            allowed_commands = await context.allowed_commands.current()
+        except (OSError, ValidationError) as error:
+            raise ToolError(f"{context.allowed_commands.path}: {error}") from error
+        if not allowed_commands:
+            raise ToolError("No command is allowed: config.yaml has no allowed_commands")
+        if not any(matches(allowed.tokens, command) for allowed in allowed_commands):
+            lines = "\n".join(allowed.text for allowed in allowed_commands)
+            raise ToolError(f"Command not allowed. Allowed commands:\n{lines}")
+        directory = f"{context.workdir}/{organization}/{vm_name}"
+        if cwd is None:
+            cwd = vm.workdir
+        path = posixpath.normpath(cwd)
+        if path != vm.workdir and not path.startswith(f"{vm.workdir}/"):
+            raise ToolError(f"cwd must be {vm.workdir} or a path inside it")
+        relative = path[len(vm.workdir) + 1 :]
+        if relative:
+            directory = f"{directory}/{relative}"
+        try:
+            process = await asyncio.create_subprocess_exec(*command, cwd=directory, stdout=PIPE, stderr=PIPE)
+        except FileNotFoundError as error:
+            if error.filename == directory:
+                raise ToolError(f"{cwd} does not exist") from error
+            raise ToolError(f"{command[0]!r} is not installed") from error
+        try:
+            stdout, stderr = await asyncio.wait_for(process.communicate(), timeout_seconds)
+        except TimeoutError as error:
+            process.kill()
+            await process.wait()
+            raise ToolError(f"{shlex.join(command)} did not finish in {timeout_seconds:g} seconds") from error
+        return {
+            "returncode": process.returncode or 0,
+            "stdout": stdout.decode(errors="replace"),
+            "stderr": stderr.decode(errors="replace"),
+        }
 
     return mcp

@@ -1,5 +1,6 @@
 import json
 from pathlib import Path
+import time
 from typing import Any, cast
 
 import httpx2
@@ -17,6 +18,7 @@ from vm_herd.codeg import Codeg, Conversation, ConversationStatus, SessionSnapsh
 from vm_herd.context import Context
 from vm_herd.mcp import create_mcp
 from vm_herd.models import Vm
+from vm_herd.organizations import AllowedCommands
 
 
 class FakeCodeg(Codeg):
@@ -128,6 +130,7 @@ def context(database_path: str, tmp_path: Path) -> Context:
         FakeVmHerdVm(),
         ANSIBLE,
         "http://192.168.0.3:3082",
+        AllowedCommands(f"{tmp_path}/config.yaml"),
     )
     context.running = {1: True}
     return context
@@ -150,6 +153,7 @@ async def test_tool_list(context: Context) -> None:
         "read_message",
         "send_message",
         "set_session_options",
+        "run_command",
     ]
 
 
@@ -523,6 +527,7 @@ def test_mcp_endpoint_needs_the_bearer_token(database_path: str, tmp_path: Path)
         lambda ip: FakeCodeg(),
         "mcp-secret",
         "http://192.168.0.3:3082",
+        AllowedCommands("/nonexistent/config.yaml"),
     )
     initialize = {
         "jsonrpc": "2.0",
@@ -540,3 +545,183 @@ def test_mcp_endpoint_needs_the_bearer_token(database_path: str, tmp_path: Path)
     assert wrong.status_code == 401
     assert right.status_code == 200
     assert '"name":"vm-herd"' in right.text
+
+
+def allow(context: Context, *entries: str, text: str | None = None) -> Path:
+    if text is None:
+        text = "organizations:\n  truenas:\n    title: TrueNAS\n    type: cattle\n    template: TrueNAS-*\n"
+        text += "    dst: /dev/truenas\n"
+        if entries:
+            text += "allowed_commands:\n" + "".join(f"  - {entry}\n" for entry in entries)
+    Path(context.allowed_commands.path).write_text(text)
+    directory = Path(context.workdir) / "truenas" / "192.168.0.254"
+    directory.mkdir(parents=True, exist_ok=True)
+    return directory
+
+
+@pytest.mark.anyio
+async def test_run_command_runs_an_allowed_command(context: Context) -> None:
+    allow(context, "echo *", "ls *")
+    async with Client(create_mcp(context, lambda ip: FakeCodeg()), raise_exceptions=True) as client:
+        echo = await client.call_tool(
+            "run_command", {"organization": "truenas", "vm_name": "192.168.0.254", "command": ["echo", "hi"]}
+        )
+        failing = await client.call_tool(
+            "run_command", {"organization": "truenas", "vm_name": "192.168.0.254", "command": ["ls", "missing"]}
+        )
+
+    assert echo.structured_content == {"returncode": 0, "stdout": "hi\n", "stderr": ""}
+    assert not failing.is_error
+    assert failing.structured_content is not None
+    assert failing.structured_content["returncode"] == 2
+    assert failing.structured_content["stdout"] == ""
+    assert "missing" in failing.structured_content["stderr"]
+
+
+@pytest.mark.anyio
+async def test_run_command_rejects_unknown_names_and_empty_command(context: Context) -> None:
+    allow(context, "gh")
+    async with Client(create_mcp(context, lambda ip: FakeCodeg()), raise_exceptions=True) as client:
+        organization = await client.call_tool(
+            "run_command", {"organization": "nope", "vm_name": "x", "command": ["gh"]}
+        )
+        vm = await client.call_tool("run_command", {"organization": "truenas", "vm_name": "ghost", "command": ["gh"]})
+        empty = await client.call_tool(
+            "run_command", {"organization": "truenas", "vm_name": "192.168.0.254", "command": []}
+        )
+
+    assert organization.is_error
+    assert "No organization named 'nope'" in organization.content[0].text  # type: ignore[union-attr]
+    assert vm.is_error
+    assert "No VM named 'ghost' in organization 'truenas'" in vm.content[0].text  # type: ignore[union-attr]
+    assert empty.is_error
+    assert "command" in empty.content[0].text  # type: ignore[union-attr]
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        ["gh", "pr", "list", "--repo", "truenas/middleware", "--state", "closed"],
+        ["gh", "pr", "list", "--repo", "evil/middleware"],
+        ["gh", "pr", "view", "--web", "--repo", "truenas/middleware", "--comments"],
+        ["gh", "pr", "list", "--repo truenas/middleware"],
+        ["gh", "pr", "list", "--repo", "truenas/middleware"],
+    ],
+)
+@pytest.mark.anyio
+async def test_run_command_refuses_a_command_that_matches_no_mask(context: Context, command: list[str]) -> None:
+    directory = allow(context, "echo pr list --repo truenas/*", "echo pr view * --repo iXsystems/* --comments")
+    (directory / "sentinel").touch()
+    async with Client(create_mcp(context, lambda ip: FakeCodeg()), raise_exceptions=True) as client:
+        result = await client.call_tool(
+            "run_command", {"organization": "truenas", "vm_name": "192.168.0.254", "command": command}
+        )
+
+    assert result.is_error
+    assert result.content[0].text.endswith(  # type: ignore[union-attr]
+        "Allowed commands:\necho pr list --repo truenas/*\necho pr view * --repo iXsystems/* --comments"
+    )
+
+
+@pytest.mark.anyio
+async def test_run_command_matches_a_wildcard_inside_a_token(context: Context) -> None:
+    allow(context, "echo pr view * --repo truenas/* --comments")
+    async with Client(create_mcp(context, lambda ip: FakeCodeg()), raise_exceptions=True) as client:
+        result = await client.call_tool(
+            "run_command",
+            {
+                "organization": "truenas",
+                "vm_name": "192.168.0.254",
+                "command": ["echo", "pr", "view", "1234", "--repo", "truenas/middleware", "--comments"],
+            },
+        )
+
+    assert result.structured_content == {
+        "returncode": 0,
+        "stdout": "pr view 1234 --repo truenas/middleware --comments\n",
+        "stderr": "",
+    }
+
+
+@pytest.mark.anyio
+async def test_run_command_with_empty_allowed_list(context: Context) -> None:
+    allow(context)
+    async with Client(create_mcp(context, lambda ip: FakeCodeg()), raise_exceptions=True) as client:
+        result = await client.call_tool(
+            "run_command", {"organization": "truenas", "vm_name": "192.168.0.254", "command": ["echo", "hi"]}
+        )
+
+    assert result.is_error
+    assert "No command is allowed" in result.content[0].text  # type: ignore[union-attr]
+
+
+@pytest.mark.anyio
+async def test_run_command_resolves_cwd(context: Context) -> None:
+    directory = allow(context, "pwd")
+    (directory / "middleware").mkdir()
+    async with Client(create_mcp(context, lambda ip: FakeCodeg()), raise_exceptions=True) as client:
+        below = await client.call_tool(
+            "run_command",
+            {"organization": "truenas", "vm_name": "192.168.0.254", "command": ["pwd"], "cwd": "/root/work/middleware"},
+        )
+        omitted = await client.call_tool(
+            "run_command", {"organization": "truenas", "vm_name": "192.168.0.254", "command": ["pwd"]}
+        )
+        outside = await client.call_tool(
+            "run_command", {"organization": "truenas", "vm_name": "192.168.0.254", "command": ["pwd"], "cwd": "/etc"}
+        )
+        climbing = await client.call_tool(
+            "run_command",
+            {"organization": "truenas", "vm_name": "192.168.0.254", "command": ["pwd"], "cwd": "/root/work/../other"},
+        )
+        missing = await client.call_tool(
+            "run_command",
+            {"organization": "truenas", "vm_name": "192.168.0.254", "command": ["pwd"], "cwd": "/root/work/gone"},
+        )
+
+    assert below.structured_content == {"returncode": 0, "stdout": f"{directory}/middleware\n", "stderr": ""}
+    assert omitted.structured_content == {"returncode": 0, "stdout": f"{directory}\n", "stderr": ""}
+    assert outside.is_error
+    assert "cwd must be /root/work or a path inside it" in outside.content[0].text  # type: ignore[union-attr]
+    assert climbing.is_error
+    assert "cwd must be /root/work or a path inside it" in climbing.content[0].text  # type: ignore[union-attr]
+    assert missing.is_error
+    assert "/root/work/gone does not exist" in missing.content[0].text  # type: ignore[union-attr]
+
+
+@pytest.mark.anyio
+async def test_run_command_kills_a_command_after_the_timeout(context: Context) -> None:
+    allow(context, "sleep *")
+    started = time.monotonic()
+    async with Client(create_mcp(context, lambda ip: FakeCodeg(), timeout_seconds=1), raise_exceptions=True) as client:
+        result = await client.call_tool(
+            "run_command", {"organization": "truenas", "vm_name": "192.168.0.254", "command": ["sleep", "600"]}
+        )
+
+    assert result.is_error
+    assert "sleep 600 did not finish in 1 seconds" in result.content[0].text  # type: ignore[union-attr]
+    assert time.monotonic() - started < 5
+
+
+@pytest.mark.anyio
+async def test_run_command_rereads_a_changed_config(context: Context) -> None:
+    allow(context, "echo *")
+    async with Client(create_mcp(context, lambda ip: FakeCodeg()), raise_exceptions=True) as client:
+        arguments = {"organization": "truenas", "vm_name": "192.168.0.254", "command": ["ls", "."]}
+        before = await client.call_tool("run_command", arguments)
+        allow(context, "echo *", "ls *")
+        added = await client.call_tool("run_command", arguments)
+        allow(context, "echo *")
+        removed = await client.call_tool("run_command", arguments)
+        allow(context, text='organizations: {}\nallowed_commands: [""]\n')
+        invalid = await client.call_tool("run_command", arguments | {"command": ["echo", "hi"]})
+        allow(context, "echo *")
+        restored = await client.call_tool("run_command", arguments | {"command": ["echo", "hi"]})
+
+    assert before.is_error
+    assert added.structured_content == {"returncode": 0, "stdout": "", "stderr": ""}
+    assert removed.is_error
+    assert removed.content[0].text.endswith("Allowed commands:\necho *")  # type: ignore[union-attr]
+    assert invalid.is_error
+    assert "allowed_commands" in invalid.content[0].text  # type: ignore[union-attr]
+    assert restored.structured_content == {"returncode": 0, "stdout": "hi\n", "stderr": ""}
