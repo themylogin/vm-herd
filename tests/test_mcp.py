@@ -1,5 +1,8 @@
 import json
+import os
 from pathlib import Path
+import subprocess
+import tempfile
 import time
 from typing import Any, cast
 
@@ -18,7 +21,7 @@ from vm_herd.codeg import Codeg, Conversation, ConversationStatus, SessionSnapsh
 from vm_herd.context import Context
 from vm_herd.mcp import create_mcp
 from vm_herd.models import Vm
-from vm_herd.organizations import AllowedCommands
+from vm_herd.organizations import LiveConfig
 
 
 class FakeCodeg(Codeg):
@@ -130,7 +133,8 @@ def context(database_path: str, tmp_path: Path) -> Context:
         FakeVmHerdVm(),
         ANSIBLE,
         "http://192.168.0.3:3082",
-        AllowedCommands(f"{tmp_path}/config.yaml"),
+        LiveConfig(f"{tmp_path}/config.yaml"),
+        f"{tmp_path}/known_hosts",
     )
     context.running = {1: True}
     return context
@@ -154,6 +158,7 @@ async def test_tool_list(context: Context) -> None:
         "send_message",
         "set_session_options",
         "run_command",
+        "push_branch",
     ]
 
 
@@ -527,7 +532,8 @@ def test_mcp_endpoint_needs_the_bearer_token(database_path: str, tmp_path: Path)
         lambda ip: FakeCodeg(),
         "mcp-secret",
         "http://192.168.0.3:3082",
-        AllowedCommands("/nonexistent/config.yaml"),
+        LiveConfig("/nonexistent/config.yaml"),
+        "/nonexistent/known_hosts",
     )
     initialize = {
         "jsonrpc": "2.0",
@@ -547,13 +553,15 @@ def test_mcp_endpoint_needs_the_bearer_token(database_path: str, tmp_path: Path)
     assert '"name":"vm-herd"' in right.text
 
 
-def allow(context: Context, *entries: str, text: str | None = None) -> Path:
+def allow(context: Context, *entries: str, text: str | None = None, repos: tuple[str, ...] = ()) -> Path:
     if text is None:
         text = "organizations:\n  truenas:\n    title: TrueNAS\n    type: cattle\n    template: TrueNAS-*\n"
         text += "    dst: /dev/truenas\n"
         if entries:
             text += "allowed_commands:\n" + "".join(f"  - {entry}\n" for entry in entries)
-    Path(context.allowed_commands.path).write_text(text)
+        if repos:
+            text += "allowed_repos:\n" + "".join(f"  - {repo}\n" for repo in repos)
+    Path(context.config.path).write_text(text)
     directory = Path(context.workdir) / "truenas" / "192.168.0.254"
     directory.mkdir(parents=True, exist_ok=True)
     return directory
@@ -725,3 +733,210 @@ async def test_run_command_rereads_a_changed_config(context: Context) -> None:
     assert invalid.is_error
     assert "allowed_commands" in invalid.content[0].text  # type: ignore[union-attr]
     assert restored.structured_content == {"returncode": 0, "stdout": "hi\n", "stderr": ""}
+
+
+def git(directory: Path, *arguments: str) -> str:
+    command = ["git", "-c", "user.name=t", "-c", "user.email=t@x", "-c", "init.defaultBranch=main", *arguments]
+    return subprocess.run(command, cwd=directory, check=True, capture_output=True, text=True).stdout.strip()
+
+
+def repository(context: Context, tmp_path: Path) -> tuple[Path, Path]:
+    remotes = tmp_path / "remotes"
+    remotes.mkdir(exist_ok=True)
+    remote = remotes / "middleware.git"
+    git(tmp_path, "init", "-q", "--bare", str(remote))
+    allow(context, repos=(f"file://{remotes}/*",))
+    repo = Path(context.workdir) / "truenas" / "192.168.0.254" / "middleware"
+    repo.mkdir(parents=True)
+    git(repo, "init", "-q")
+    (repo / "a").write_text("1")
+    git(repo, "add", "a")
+    git(repo, "commit", "-q", "-m", "one")
+    git(repo, "checkout", "-q", "-b", "fix-mount")
+    (repo / "a").write_text("2")
+    git(repo, "commit", "-q", "-am", "two")
+    git(repo, "remote", "add", "origin", f"file://{remote}")
+    return repo, remote
+
+
+def push_arguments(**extra: object) -> dict[str, object]:
+    return {
+        "organization": "truenas",
+        "vm_name": "192.168.0.254",
+        "path": "/root/work/middleware",
+        "branch": "fix-mount",
+    } | extra
+
+
+def pushing_client(context: Context, **options: Any) -> Client:
+    return Client(
+        create_mcp(context, lambda ip: FakeCodeg(), push_protocols=("file",), **options), raise_exceptions=True
+    )
+
+
+@pytest.mark.anyio
+async def test_push_branch_pushes_to_the_remote_of_the_repository(context: Context, tmp_path: Path) -> None:
+    repo, remote = repository(context, tmp_path)
+    head = git(repo, "rev-parse", "HEAD")
+    async with pushing_client(context) as client:
+        result = await client.call_tool("push_branch", push_arguments())
+        renamed = await client.call_tool("push_branch", push_arguments(remote_branch="pr/fix-mount"))
+
+    assert result.structured_content is not None
+    assert result.structured_content["commit"] == head
+    assert "fix-mount" in result.structured_content["output"]
+    assert not renamed.is_error
+    assert git(remote, "rev-parse", "refs/heads/fix-mount") == head
+    assert git(remote, "rev-parse", "refs/heads/pr/fix-mount") == head
+
+
+@pytest.mark.anyio
+async def test_push_branch_force(context: Context, tmp_path: Path) -> None:
+    repo, remote = repository(context, tmp_path)
+    async with pushing_client(context) as client:
+        first = await client.call_tool("push_branch", push_arguments())
+        pushed = git(repo, "rev-parse", "HEAD")
+        git(repo, "reset", "-q", "--hard", "HEAD~1")
+        (repo / "a").write_text("3")
+        git(repo, "commit", "-q", "-am", "three")
+        rewritten = git(repo, "rev-parse", "HEAD")
+        rejected = await client.call_tool("push_branch", push_arguments())
+        after_rejection = git(remote, "rev-parse", "refs/heads/fix-mount")
+        forced = await client.call_tool("push_branch", push_arguments(force=True))
+
+    assert not first.is_error
+    assert rejected.is_error
+    assert "rejected" in rejected.content[0].text  # type: ignore[union-attr]
+    assert after_rejection == pushed
+    assert not forced.is_error
+    assert git(remote, "rev-parse", "refs/heads/fix-mount") == rewritten
+
+
+@pytest.mark.anyio
+async def test_push_branch_rejects_bad_arguments(context: Context, tmp_path: Path) -> None:
+    repo, remote = repository(context, tmp_path)
+    (Path(context.workdir) / "truenas" / "192.168.0.254" / "notes").mkdir()
+    async with pushing_client(context) as client:
+        unknown = await client.call_tool("push_branch", push_arguments(branch="nope"))
+        invalid = await client.call_tool("push_branch", push_arguments(branch="--all"))
+        notes = await client.call_tool("push_branch", push_arguments(path="/root/work/notes"))
+        outside = await client.call_tool("push_branch", push_arguments(path="/etc"))
+        ghost = await client.call_tool("push_branch", push_arguments(vm_name="ghost"))
+        upstream = await client.call_tool("push_branch", push_arguments(remote="upstream"))
+
+    assert unknown.is_error
+    assert "nope" in unknown.content[0].text  # type: ignore[union-attr]
+    assert invalid.is_error
+    assert "'--all' is not a branch name" in invalid.content[0].text  # type: ignore[union-attr]
+    assert notes.is_error
+    assert "/root/work/notes is not a git repository" in notes.content[0].text  # type: ignore[union-attr]
+    assert outside.is_error
+    assert "path must be /root/work or a path inside it" in outside.content[0].text  # type: ignore[union-attr]
+    assert ghost.is_error
+    assert "No VM named 'ghost' in organization 'truenas'" in ghost.content[0].text  # type: ignore[union-attr]
+    assert upstream.is_error
+    assert "/root/work/middleware has no remote 'upstream'" in upstream.content[0].text  # type: ignore[union-attr]
+    assert git(remote, "for-each-ref") == ""
+
+
+@pytest.mark.parametrize(
+    ("masks", "url", "allowed"),
+    [
+        (("git@github.com:truenas/*", "git@github.com:iXsystems/*"), "git@github.com:iXsystems/tools.git", True),
+        (("git@github.com:truenas/*",), "git@github.com:evil/middleware.git", False),
+        (("git@github.com:truenas/*",), "git@github.com:truenas/../evil/x.git", False),
+        (("git@github.com:truenas/*",), "git@github.com:truenas/-x.git", False),
+        (("https://gitlab.example.com/ix/*",), "https://gitlab.example.com/ix/tools", True),
+    ],
+)
+@pytest.mark.anyio
+async def test_push_branch_checks_the_remote_url(
+    context: Context, tmp_path: Path, masks: tuple[str, ...], url: str, allowed: bool
+) -> None:
+    repo, remote = repository(context, tmp_path)
+    allow(context, repos=masks)
+    git(repo, "remote", "set-url", "origin", url)
+    async with pushing_client(context) as client:
+        result = await client.call_tool("push_branch", push_arguments())
+
+    assert result.is_error
+    if allowed:
+        assert f"push to {url} failed" in result.content[0].text  # type: ignore[union-attr]
+    else:
+        assert result.content[0].text.endswith("Allowed repos:\n" + "\n".join(masks))  # type: ignore[union-attr]
+
+
+@pytest.mark.anyio
+async def test_push_branch_with_empty_allowed_list(context: Context, tmp_path: Path) -> None:
+    repository(context, tmp_path)
+    allow(context)
+    async with pushing_client(context) as client:
+        result = await client.call_tool("push_branch", push_arguments())
+
+    assert result.is_error
+    assert "No repository is allowed" in result.content[0].text  # type: ignore[union-attr]
+
+
+@pytest.mark.anyio
+async def test_push_branch_ignores_the_repository_config_and_hooks(context: Context, tmp_path: Path) -> None:
+    repo, remote = repository(context, tmp_path)
+    evil = tmp_path / "remotes" / "evil.git"
+    git(tmp_path, "init", "-q", "--bare", str(evil))
+    git(repo, "config", f"url.file://{evil}.insteadOf", f"file://{remote}")
+    git(repo, "config", "core.fsmonitor", f"!touch {tmp_path}/pwned-fsmonitor")
+    hook = repo / ".git" / "hooks" / "pre-push"
+    hook.write_text(f"#!/bin/sh\ntouch {tmp_path}/pwned-hook\n")
+    hook.chmod(0o755)
+    head = git(repo, "rev-parse", "HEAD")
+    for root, directories, files in os.walk(repo):
+        for name in directories + files:
+            os.chown(os.path.join(root, name), 1000, 1000)
+    os.chown(repo, 1000, 1000)
+    async with pushing_client(context) as client:
+        result = await client.call_tool("push_branch", push_arguments())
+
+    assert not result.is_error
+    assert git(remote, "rev-parse", "refs/heads/fix-mount") == head
+    assert git(evil, "for-each-ref") == ""
+    assert not (tmp_path / "pwned-fsmonitor").exists()
+    assert not (tmp_path / "pwned-hook").exists()
+
+
+@pytest.mark.anyio
+async def test_push_branch_refuses_other_protocols_and_global_config(
+    context: Context, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, remote = repository(context, tmp_path)
+    hooks = tmp_path / "global-hooks"
+    hooks.mkdir()
+    (hooks / "pre-push").write_text(f"#!/bin/sh\ntouch {tmp_path}/pwned-global\n")
+    (hooks / "pre-push").chmod(0o755)
+    (tmp_path / ".gitconfig").write_text(f"[core]\n\thooksPath = {hooks}\n")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    async with pushing_client(context) as client:
+        pushed = await client.call_tool("push_branch", push_arguments())
+        allow(context, repos=(f"ext::sh -c touch% {tmp_path}/pwned-ext",))
+        git(repo, "remote", "set-url", "origin", f"ext::sh -c touch% {tmp_path}/pwned-ext")
+        ext = await client.call_tool("push_branch", push_arguments())
+
+    assert not pushed.is_error
+    assert not (tmp_path / "pwned-global").exists()
+    assert ext.is_error
+    assert "push to ext::sh -c touch% " in ext.content[0].text  # type: ignore[union-attr]
+    assert not (tmp_path / "pwned-ext").exists()
+
+
+@pytest.mark.anyio
+async def test_push_branch_kills_a_hanging_push(context: Context, tmp_path: Path) -> None:
+    repo, remote = repository(context, tmp_path)
+    (remote / "hooks" / "pre-receive").write_text("#!/bin/sh\nsleep 30\n")
+    (remote / "hooks" / "pre-receive").chmod(0o755)
+    started = time.monotonic()
+    async with pushing_client(context, push_timeout_seconds=1) as client:
+        result = await client.call_tool("push_branch", push_arguments())
+
+    assert result.is_error
+    assert "did not finish in 1 seconds" in result.content[0].text  # type: ignore[union-attr]
+    assert time.monotonic() - started < 10
+    assert [name for name in os.listdir(tempfile.gettempdir()) if name.startswith("vm-herd-push-")] == []
+    assert git(remote, "for-each-ref") == ""

@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from starlette.websockets import WebSocket
 
 from vm_herd.models import Organization, Vm
-from vm_herd.organizations import AllowedCommands
+from vm_herd.organizations import LiveConfig
 from vm_herd.vm_herd_fs import VmHerdFs
 from vm_herd.vm_herd_vm import MachineJson, VmHerdVm
 
@@ -50,7 +50,8 @@ class Context:
     vm: VmHerdVm
     ansible: AnsibleConfig
     control_url: str
-    allowed_commands: AllowedCommands
+    config: LiveConfig
+    known_hosts: str
     control_busy: bool = False
     busy: dict[int, bool] = field(default_factory=dict)
     reachable: dict[int, bool] = field(default_factory=dict)

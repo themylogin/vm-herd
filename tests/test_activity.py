@@ -11,7 +11,7 @@ from vm_herd import activity, api
 from vm_herd.codeg import ConversationStatus
 from vm_herd.context import Context
 from vm_herd.models import Vm
-from vm_herd.organizations import AllowedCommands
+from vm_herd.organizations import LiveConfig
 
 
 def context_for(database_path: str, *running: int) -> Context:
@@ -24,7 +24,8 @@ def context_for(database_path: str, *running: int) -> Context:
         FakeVmHerdVm(),
         ANSIBLE,
         "http://192.168.0.3:3082",
-        AllowedCommands("/nonexistent/config.yaml"),
+        LiveConfig("/nonexistent/config.yaml"),
+        "/nonexistent/known_hosts",
     )
     context.running = dict.fromkeys(running, True)
     return context

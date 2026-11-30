@@ -9,7 +9,7 @@ from tests.conftest import ANSIBLE, FakeVmHerdFs, FakeVmHerdVm, add_organization
 from vm_herd import provision
 from vm_herd.context import Context
 from vm_herd.models import Vm
-from vm_herd.organizations import AllowedCommands
+from vm_herd.organizations import LiveConfig
 
 DEBUG_LINE = (
     "Provisioning 172.30.0.13: 192.168.0.3:/srv/vm-herd/workdir/truenas/box on /root/work, "
@@ -29,7 +29,8 @@ def context_for(database_path: str) -> Context:
         FakeVmHerdVm(),
         ANSIBLE,
         "http://192.168.0.3:3082",
-        AllowedCommands("/nonexistent/config.yaml"),
+        LiveConfig("/nonexistent/config.yaml"),
+        "/nonexistent/known_hosts",
     )
 
 

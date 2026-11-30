@@ -1,12 +1,16 @@
 import asyncio
 from asyncio.subprocess import PIPE
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
+import os
 import posixpath
 import re
 import shlex
+import shutil
+import tempfile
 import time
 from typing import Any, Literal, TypedDict
+from urllib.parse import quote
 
 import httpx2
 from jsonrpcserver import Result
@@ -22,6 +26,7 @@ from vm_herd import api
 from vm_herd.codeg import Codeg, Conversation, ConversationStatus
 from vm_herd.context import Context, VmJson
 from vm_herd.models import Organization, Vm
+from vm_herd.organizations import Config
 
 Model = Literal["opus", "fable", "sonnet", "haiku"]
 Effort = Literal["low", "medium", "high", "xhigh", "max"]
@@ -107,6 +112,33 @@ class CommandResult(TypedDict):
     stderr: str
 
 
+class PushResult(TypedDict):
+    commit: str
+    output: str
+
+
+async def run_process(
+    command: list[str], cwd: str, timeout_seconds: float, env: Mapping[str, str] | None = None
+) -> CommandResult:
+    process = await asyncio.create_subprocess_exec(*command, cwd=cwd, env=env, stdout=PIPE, stderr=PIPE)
+    try:
+        stdout, stderr = await asyncio.wait_for(process.communicate(), timeout_seconds)
+    except TimeoutError:
+        process.kill()
+        await process.wait()
+        raise
+    return {
+        "returncode": process.returncode or 0,
+        "stdout": stdout.decode(errors="replace"),
+        "stderr": stderr.decode(errors="replace"),
+    }
+
+
+def matches_url(mask: str, url: str) -> bool:
+    match = re.fullmatch("([^/]*)".join(map(re.escape, mask.split("*"))), url)
+    return match is not None and not any(segment.startswith("-") for segment in match.groups())
+
+
 def matches(tokens: list[str], command: list[str]) -> bool:
     if len(tokens) != len(command):
         return False
@@ -155,9 +187,46 @@ def codeg_errors() -> Iterator[None]:
 
 
 def create_mcp(
-    context: Context, codeg_for: Callable[[str], Codeg], poll_seconds: float = 2, timeout_seconds: float = 120
+    context: Context,
+    codeg_for: Callable[[str], Codeg],
+    poll_seconds: float = 2,
+    timeout_seconds: float = 120,
+    push_timeout_seconds: float = 300,
+    push_protocols: tuple[str, ...] = ("ssh", "https"),
 ) -> MCPServer:
     mcp = MCPServer("vm-herd")
+    git_env = {
+        "PATH": os.environ["PATH"],
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": "/dev/null",
+        "GIT_TERMINAL_PROMPT": "0",
+        "HOME": "/nonexistent",
+    }
+
+    async def vm_directory(organization: str, vm_name: str, path: str | None, argument: str) -> tuple[str, str]:
+        async with context.sessionmaker() as session:
+            row = await session.scalar(select(Organization).where(Organization.name == organization))
+            if row is None:
+                raise ToolError(f"No organization named {organization!r}")
+            vm = await session.scalar(select(Vm).where(Vm.organization_id == row.id, Vm.name == vm_name))
+            if vm is None:
+                raise ToolError(f"No VM named {vm_name!r} in organization {organization!r}")
+        if path is None:
+            path = vm.workdir
+        normalized = posixpath.normpath(path)
+        if normalized != vm.workdir and not normalized.startswith(f"{vm.workdir}/"):
+            raise ToolError(f"{argument} must be {vm.workdir} or a path inside it")
+        directory = f"{context.workdir}/{organization}/{vm_name}"
+        relative = normalized[len(vm.workdir) + 1 :]
+        if relative:
+            directory = f"{directory}/{relative}"
+        return path, directory
+
+    async def live_config() -> Config:
+        try:
+            return await context.config.current()
+        except (OSError, ValidationError) as error:
+            raise ToolError(f"{context.config.path}: {error}") from error
 
     async def vm_with_codeg(vm_id: int) -> tuple[Vm, Codeg]:
         async with context.sessionmaker() as session:
@@ -365,47 +434,122 @@ def create_mcp(
         """
         if not command:
             raise ToolError("command must hold at least one argument")
-        async with context.sessionmaker() as session:
-            row = await session.scalar(select(Organization).where(Organization.name == organization))
-            if row is None:
-                raise ToolError(f"No organization named {organization!r}")
-            vm = await session.scalar(select(Vm).where(Vm.organization_id == row.id, Vm.name == vm_name))
-            if vm is None:
-                raise ToolError(f"No VM named {vm_name!r} in organization {organization!r}")
-        try:
-            allowed_commands = await context.allowed_commands.current()
-        except (OSError, ValidationError) as error:
-            raise ToolError(f"{context.allowed_commands.path}: {error}") from error
+        cwd, directory = await vm_directory(organization, vm_name, cwd, "cwd")
+        allowed_commands = (await live_config()).allowed_commands
         if not allowed_commands:
             raise ToolError("No command is allowed: config.yaml has no allowed_commands")
         if not any(matches(allowed.tokens, command) for allowed in allowed_commands):
             lines = "\n".join(allowed.text for allowed in allowed_commands)
             raise ToolError(f"Command not allowed. Allowed commands:\n{lines}")
-        directory = f"{context.workdir}/{organization}/{vm_name}"
-        if cwd is None:
-            cwd = vm.workdir
-        path = posixpath.normpath(cwd)
-        if path != vm.workdir and not path.startswith(f"{vm.workdir}/"):
-            raise ToolError(f"cwd must be {vm.workdir} or a path inside it")
-        relative = path[len(vm.workdir) + 1 :]
-        if relative:
-            directory = f"{directory}/{relative}"
         try:
-            process = await asyncio.create_subprocess_exec(*command, cwd=directory, stdout=PIPE, stderr=PIPE)
+            return await run_process(command, directory, timeout_seconds)
         except FileNotFoundError as error:
             if error.filename == directory:
                 raise ToolError(f"{cwd} does not exist") from error
             raise ToolError(f"{command[0]!r} is not installed") from error
-        try:
-            stdout, stderr = await asyncio.wait_for(process.communicate(), timeout_seconds)
         except TimeoutError as error:
-            process.kill()
-            await process.wait()
             raise ToolError(f"{shlex.join(command)} did not finish in {timeout_seconds:g} seconds") from error
-        return {
-            "returncode": process.returncode or 0,
-            "stdout": stdout.decode(errors="replace"),
-            "stderr": stderr.decode(errors="replace"),
-        }
+
+    @mcp.tool()
+    async def push_branch(
+        organization: str,
+        vm_name: str,
+        path: str,
+        branch: str,
+        remote: str = "origin",
+        remote_branch: str | None = None,
+        force: bool = False,
+    ) -> PushResult:
+        """Push a branch of a git repository on a VM to the URL of its remote.
+
+        path is the repository directory inside the VM. The URL of remote must match allowed_repos. The push goes
+        through a scratch copy, so hooks and config of the repository never run. remote_branch defaults to branch.
+        """
+        if remote_branch is None:
+            remote_branch = branch
+        if not re.fullmatch(r"[A-Za-z0-9._][A-Za-z0-9._-]*", remote):
+            raise ToolError(f"{remote!r} is not a remote name")
+        for name in (branch, remote_branch):
+            if name.startswith("-"):
+                raise ToolError(f"{name!r} is not a branch name")
+            check = await run_process(["git", "check-ref-format", f"refs/heads/{name}"], "/", push_timeout_seconds)
+            if check["returncode"] != 0:
+                raise ToolError(f"{name!r} is not a branch name")
+        path, directory = await vm_directory(organization, vm_name, path, "path")
+        if not await asyncio.to_thread(os.path.isdir, f"{directory}/.git"):
+            raise ToolError(f"{path} is not a git repository")
+        allowed_repos = (await live_config()).allowed_repos
+        if not allowed_repos:
+            raise ToolError("No repository is allowed: config.yaml has no allowed_repos")
+        config_file = f"{directory}/.git/config"
+        read = await run_process(
+            ["git", "config", "--file", config_file, "--get", f"remote.{remote}.url"],
+            "/",
+            push_timeout_seconds,
+            git_env,
+        )
+        if read["returncode"] != 0:
+            raise ToolError(f"{path} has no remote {remote!r}")
+        url = read["stdout"].strip()
+        if not any(matches_url(mask, url) for mask in allowed_repos):
+            lines = "\n".join(allowed_repos)
+            raise ToolError(f"{url} is not allowed. Allowed repos:\n{lines}")
+        deadline = time.monotonic() + push_timeout_seconds
+        scratch = await asyncio.to_thread(tempfile.mkdtemp, prefix="vm-herd-push-")
+
+        async def git(*arguments: str, env: Mapping[str, str] = git_env) -> CommandResult:
+            return await run_process(["git", *arguments], scratch, max(deadline - time.monotonic(), 0.001), env)
+
+        try:
+            await git("init", "-q", "--bare")
+            # The file transport clears -c settings for upload-pack, so the ownership exception rides on
+            # the upload-pack command line, where only that process sees it.
+            fetch = await git(
+                "-c",
+                "protocol.allow=never",
+                "-c",
+                "protocol.file.allow=always",
+                "fetch",
+                "-q",
+                "--no-tags",
+                "--upload-pack",
+                "git -c safe.directory=* upload-pack",
+                "--",
+                f"file://{quote(directory)}",
+                f"refs/heads/{branch}",
+            )
+            if fetch["returncode"] != 0:
+                raise ToolError(f"fetch of {branch!r} from {path} failed: {fetch['stderr']}")
+            commit = (await git("rev-parse", "FETCH_HEAD"))["stdout"].strip()
+            arguments = ["-c", "protocol.allow=never"]
+            for protocol in push_protocols:
+                arguments += ["-c", f"protocol.{protocol}.allow=always"]
+            arguments.append("push")
+            if force:
+                arguments.append("--force")
+            arguments += ["--", url, f"FETCH_HEAD:refs/heads/{remote_branch}"]
+            ssh = shlex.join(
+                [
+                    "ssh",
+                    "-i",
+                    context.ansible.ssh_key,
+                    "-o",
+                    "IdentitiesOnly=yes",
+                    "-o",
+                    "BatchMode=yes",
+                    "-o",
+                    "StrictHostKeyChecking=accept-new",
+                    "-o",
+                    f"UserKnownHostsFile={context.known_hosts}",
+                ]
+            )
+            push = await git(*arguments, env=git_env | {"GIT_SSH_COMMAND": ssh})
+            if push["returncode"] != 0:
+                raise ToolError(f"push to {url} failed: {push['stderr']}")
+            return {"commit": commit, "output": push["stderr"]}
+        except TimeoutError as error:
+            raise ToolError(f"push of {branch!r} did not finish in {push_timeout_seconds:g} seconds") from error
+        finally:
+            await asyncio.to_thread(shutil.rmtree, scratch, ignore_errors=True)
 
     return mcp

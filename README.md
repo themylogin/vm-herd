@@ -36,7 +36,7 @@ CONTROL_CODEG_DATA_DIR=/home/themylogin/Dev/.vm-herd/control-codeg
 CONTROL_CODEG_URL=http://192.168.0.3:3082
 ```
 
-Use your own user and group ids for `UID` and `GID`. The backend, the migration and the seed run as root, so the delete of a VM removes the files that the VM's `root` wrote into its work directory. A new work directory, `workdir/<organization>` and `workdir` get the owner `UID`/`GID`. The database belongs to root. Every vm-herd-fs mount shows its files as this user and group. `SSH_KEY` and `SSH_PUB_KEY` are the key pair that opens `root` on the VMs. Compose mounts both files read-only into the backend. `HOST_IP` is the address of this machine as the VMs see it. `CLAUDE_DIR` is an absolute path on this machine; the VMs mount it at `/root/.claude`. `MCP_BEARER` is the token of the MCP server. `GH_TOKEN` is a GitHub token; `gh` in the backend uses it for the `run_command` tool. Export `DATA_DIR` and `CLAUDE_DIR` over NFS to the VM network yourself; vm-herd does not do that.
+Use your own user and group ids for `UID` and `GID`. The backend, the migration and the seed run as root, so the delete of a VM removes the files that the VM's `root` wrote into its work directory. A new work directory, `workdir/<organization>` and `workdir` get the owner `UID`/`GID`. The database belongs to root. Every vm-herd-fs mount shows its files as this user and group. `SSH_KEY` and `SSH_PUB_KEY` are the key pair that opens `root` on the VMs. Compose mounts both files read-only into the backend. `HOST_IP` is the address of this machine as the VMs see it. `CLAUDE_DIR` is an absolute path on this machine; the VMs mount it at `/root/.claude`. `MCP_BEARER` is the token of the MCP server. `GH_TOKEN` is a GitHub token; `gh` in the backend uses it for the `run_command` tool. `push_branch` pushes with `SSH_KEY`, so register that key with your git hosts. Export `DATA_DIR` and `CLAUDE_DIR` over NFS to the VM network yourself; vm-herd does not do that.
 
 `contrib/` holds the software that provisioning installs on a VM: `codeg/codeg.tar` with `/opt/codeg`, and `claude-agent-acp/claude-agent-acp.tar` with `/opt/claude-agent-acp` and `/usr/local/bin/claude-agent-acp`. Both archives hold their members under `opt/` and `usr/`, so they unpack at `/`. git ignores them. Compose mounts `contrib` read-only into the backend. Each run copies both archives, about 620 MB, to the VM before it compares them with the installed files. To rebuild an archive, run its playbook from its directory against a VM that has the software installed; the playbook fetches the archive back into the current directory:
 
@@ -90,6 +90,16 @@ allowed_commands:
 
 Each mask splits into tokens like a shell line, so quote a token that holds a space. A command matches a mask when it has as many arguments as the mask has tokens, and each argument matches its token. A token without `*` matches only the same text. A `*` matches any text, but never an argument that starts with `-`. So `gh pr view --web --repo truenas/middleware --comments` does not match the second mask. The backend does not start when a mask is empty or has an unbalanced quote. Without the key, `run_command` allows nothing. Before each run, the backend reads the file again when its size or modification time changed, so a new mask needs no restart. An invalid file then gives a tool error, and the last valid list stays. The organizations still change only on a restart.
 
+`allowed_repos` is an optional top-level list of remote URL masks for the MCP tool `push_branch`:
+
+```yaml
+allowed_repos:
+  - git@github.com:truenas/*
+  - git@github.com:iXsystems/*
+```
+
+A URL matches a mask when it equals it, with each `*` standing for one path segment: any text without `/` that does not start with `-`. So `git@github.com:truenas/*` matches `git@github.com:truenas/middleware.git` and not `git@github.com:truenas/../evil/x.git`. Any host works, not only GitHub. The backend rereads the file before each push, like `allowed_commands`. Without the key, `push_branch` allows nothing.
+
 The daemon mounts only directories that exist. A VM from the seed has no work directory. Create it by hand before you mount that VM, for example `DATA_DIR/workdir/truenas/192.168.0.254`. A pet `dst` must exist too until vm-herd-fs creates it.
 
 Start the stack. The page is on http://localhost:3081/.
@@ -122,6 +132,7 @@ The server offers these tools:
 - `send_message(vm_id, session_id, text)`: sends a further prompt to the session.
 - `set_session_options(vm_id, session_id, model?, effort?)`: changes the model or the effort of the session.
 - `run_command(organization, vm_name, command, cwd?)`: runs `command`, a list of arguments, and returns `returncode`, `stdout` and `stderr`. The command must match a mask of `allowed_commands`; otherwise the error lists the masks. `cwd` is a path inside the VM, at or below the template `workdir`; omitted means the `workdir`. The command runs in the backend container, in `DATA_DIR/workdir/<organization>/<vm_name>` plus the rest of `cwd`, so the VM does not need to run. A `cwd` outside the `workdir` is an error that names the `workdir`. A command that runs longer than 120 seconds is killed and gives an error.
+- `push_branch(organization, vm_name, path, branch, remote?, remote_branch?, force?)`: pushes `branch` of the git repository at `path` inside the VM to the URL of `remote` (default `origin`), as `remote_branch` (default `branch`). `force` adds `--force`. It returns `commit` and `output`. The backend reads the URL from `.git/config` of the repository and checks it against `allowed_repos`; otherwise the error lists the masks. The push never runs git inside the repository: the backend fetches the branch into a scratch repository of its own and pushes from there. Hooks, `core.fsmonitor`, credential helpers and `insteadOf` rules of the repository have no effect. The push uses `SSH_KEY`. SSH trusts a new host on first use and stores its key in `DATA_DIR/known_hosts`; a changed key later fails. A push that runs longer than 300 seconds is killed and gives an error.
 
 `model` is one of `opus`, `fable`, `sonnet` and `haiku`. `effort` is one of `low`, `medium`, `high`, `xhigh` and `max`. Each session runs in "Bypass permissions".
 

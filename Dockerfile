@@ -6,6 +6,7 @@ ENV UV_COMPILE_BYTECODE=1 \
     PATH=/venv/bin:$PATH \
     DATABASE_PATH=/data/vm-herd.db \
     CONFIG_PATH=/data/config.yaml \
+    KNOWN_HOSTS_PATH=/data/known_hosts \
     WORKDIR_PATH=/data/workdir \
     ANSIBLE_CONFIG=/app/ansible/ansible.cfg \
     PLAYBOOK_PATH=/app/ansible/playbook.yml \
@@ -35,6 +36,7 @@ COPY vm_herd vm_herd
 CMD ["python", "-m", "vm_herd"]
 
 FROM base AS dev
+RUN apt-get update && apt-get install -y --no-install-recommends git && rm -rf /var/lib/apt/lists/*
 RUN uv sync --locked
 
 FROM dev AS test

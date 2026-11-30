@@ -5,7 +5,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from tests.conftest import ANSIBLE, FakeVmHerdFs, FakeVmHerdVm, add_organization, add_vms
 from vm_herd.context import Context
 from vm_herd.machines import load_running
-from vm_herd.organizations import AllowedCommands
+from vm_herd.organizations import LiveConfig
 from vm_herd.vm_herd_vm import MachineJson
 
 
@@ -19,7 +19,8 @@ def context_for(database_path: str, vm: FakeVmHerdVm) -> Context:
         vm,
         ANSIBLE,
         "http://192.168.0.3:3082",
-        AllowedCommands("/nonexistent/config.yaml"),
+        LiveConfig("/nonexistent/config.yaml"),
+        "/nonexistent/known_hosts",
     )
 
 

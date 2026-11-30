@@ -15,7 +15,7 @@ from vm_herd.app import create_app
 from vm_herd.codeg import Codeg, ConversationStatus
 from vm_herd.jsonrpc import JsonRpcError
 from vm_herd.models import Vm
-from vm_herd.organizations import AllowedCommands
+from vm_herd.organizations import LiveConfig
 from vm_herd.vm_herd_fs import FallbackJson, MountJson, OverlayJson
 
 TRUENAS = ("truenas", "TrueNAS", 0, "cattle", "TrueNAS-*", "/home/themylogin/Dev/truenas")
@@ -62,7 +62,8 @@ def client(
             lambda ip: Codeg(ip, "secret", httpx2.AsyncClient()),
             "mcp-secret",
             "http://192.168.0.3:3082",
-            AllowedCommands("/nonexistent/config.yaml"),
+            LiveConfig("/nonexistent/config.yaml"),
+            "/nonexistent/known_hosts",
         )
     )
 

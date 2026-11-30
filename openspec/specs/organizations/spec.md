@@ -18,7 +18,7 @@ Defines where vm-herd keeps its data, how the organizations are configured and v
 - **THEN** the backend does not start, and the error names `DATA_DIR`
 
 ### Requirement: Config file format
-`config.yaml` SHALL have one key `organizations` and an optional key `allowed_commands`. `organizations` maps each organization name to `title`, `type`, `template`, `dst`, and the optional `mounts` and `overlay`. `type` SHALL be `cattle` or `pet`. `title`, `type`, `template` and `dst` SHALL be required, non-empty strings. `overlay` SHALL have the optional members `individual` (`src`, `directories`), `shared` (`src`) and `fallback` (`src`). vm-herd sends `individual` and `fallback` with each cattle mount and `shared` with the bind of each new VM. `allowed_commands` is a list of command masks for the MCP tool `run_command`.
+`config.yaml` SHALL have one key `organizations` and the optional keys `allowed_commands` and `allowed_repos`. `organizations` maps each organization name to `title`, `type`, `template`, `dst`, and the optional `mounts` and `overlay`. `type` SHALL be `cattle` or `pet`. `title`, `type`, `template` and `dst` SHALL be required, non-empty strings. `overlay` SHALL have the optional members `individual` (`src`, `directories`), `shared` (`src`) and `fallback` (`src`). vm-herd sends `individual` and `fallback` with each cattle mount and `shared` with the bind of each new VM. `allowed_commands` is a list of command masks for the MCP tool `run_command`. `allowed_repos` is a list of remote URL masks for the MCP tool `push_branch`.
 
 #### Scenario: Example file
 - **GIVEN** `config.yaml` is
@@ -53,6 +53,9 @@ Defines where vm-herd keeps its data, how the organizations are configured and v
     - gh pr list --repo iXsystems/*
     - gh pr view * --repo iXsystems/* --comments
     - gh pr ready * --repo iXsystems/*
+  allowed_repos:
+    - git@github.com:truenas/*
+    - git@github.com:iXsystems/*
   ```
 - **WHEN** the backend starts
 - **THEN** the backend accepts the file
@@ -301,3 +304,18 @@ The `mounts` column of an organization row SHALL hold the mounts of the file as 
 #### Scenario: Quoted token
 - **WHEN** `allowed_commands` holds `git log --format "%h %s"`
 - **THEN** the entry has the four tokens `git`, `log`, `--format` and `%h %s`
+
+### Requirement: Allowed repos list
+`allowed_repos` SHALL be a list of non-empty strings. The backend SHALL not start when an entry is empty or not a string. A file without `allowed_repos` SHALL allow no push.
+
+#### Scenario: File without the key
+- **WHEN** `config.yaml` has only `organizations`
+- **THEN** the backend starts, and `push_branch` allows no repository
+
+#### Scenario: Empty entry
+- **WHEN** `allowed_repos` holds `""`
+- **THEN** the backend does not start, and the error names `allowed_repos`
+
+#### Scenario: Two masks
+- **WHEN** `allowed_repos` holds `git@github.com:truenas/*` and `https://gitlab.example.com/ix/*`
+- **THEN** the backend starts with both masks

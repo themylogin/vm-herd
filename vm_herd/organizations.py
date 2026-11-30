@@ -141,6 +141,7 @@ class Config(BaseModel):
 
     organizations: dict[str, OrganizationConfig] = Field(min_length=1)
     allowed_commands: list[Annotated[AllowedCommand, BeforeValidator(AllowedCommand.parse)]] = []
+    allowed_repos: list[Annotated[str, Field(min_length=1)]] = []
 
 
 def load_config(path: str) -> Config:
@@ -148,20 +149,19 @@ def load_config(path: str) -> Config:
         return Config.model_validate(yaml.load(file, UniqueKeyLoader))
 
 
-class AllowedCommands:
+class LiveConfig:
     def __init__(self, path: str) -> None:
         self.path = path
-        self.commands: list[AllowedCommand] = []
+        self.config: Config | None = None
         self.signature: tuple[int, int] | None = None
 
-    async def current(self) -> list[AllowedCommand]:
+    async def current(self) -> Config:
         stat = await asyncio.to_thread(os.stat, self.path)
         signature = (stat.st_size, stat.st_mtime_ns)
-        if signature != self.signature:
-            config = await asyncio.to_thread(load_config, self.path)
-            self.commands = config.allowed_commands
+        if signature != self.signature or self.config is None:
+            self.config = await asyncio.to_thread(load_config, self.path)
             self.signature = signature
-        return self.commands
+        return self.config
 
 
 def sync_organizations(session: Session, config: Config) -> None:

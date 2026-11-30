@@ -9,7 +9,7 @@ from vm_herd import ips, provision
 from vm_herd.context import Context, VmJson
 from vm_herd.jsonrpc import JsonRpcError
 from vm_herd.models import Vm
-from vm_herd.organizations import AllowedCommands
+from vm_herd.organizations import LiveConfig
 
 
 def context_for(database_path: str, vm: FakeVmHerdVm) -> Context:
@@ -23,7 +23,8 @@ def context_for(database_path: str, vm: FakeVmHerdVm) -> Context:
         vm,
         ANSIBLE,
         "http://192.168.0.3:3082",
-        AllowedCommands("/nonexistent/config.yaml"),
+        LiveConfig("/nonexistent/config.yaml"),
+        "/nonexistent/known_hosts",
     )
 
 

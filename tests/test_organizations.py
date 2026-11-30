@@ -9,7 +9,7 @@ import yaml
 
 from tests.conftest import add_organization
 from vm_herd.models import Organization
-from vm_herd.organizations import AllowedCommands, Config, load_config, sync_organizations
+from vm_herd.organizations import Config, LiveConfig, load_config, sync_organizations
 
 EXAMPLE = """\
 organizations:
@@ -455,17 +455,18 @@ async def test_allowed_commands_reload_when_the_file_changes(tmp_path: Path, mon
 
     monkeypatch.setattr("vm_herd.organizations.load_config", counting_load)
     path = write(tmp_path, EXAMPLE + "allowed_commands:\n  - gh pr list --repo truenas/*\n")
-    allowed = AllowedCommands(path)
+    live = LiveConfig(path)
 
-    first = await allowed.current()
-    unchanged = await allowed.current()
+    first = (await live.current()).allowed_commands
+    unchanged = (await live.current()).allowed_commands
     loads_after_unchanged = loads
     write(tmp_path, EXAMPLE + "allowed_commands:\n  - gh pr list --repo iXsystems/*\n  - git status\n")
-    changed = await allowed.current()
+    changed = (await live.current()).allowed_commands
     write(tmp_path, EXAMPLE + 'allowed_commands:\n  - ""\n')
     with pytest.raises(ValidationError, match="allowed_commands"):
-        await allowed.current()
-    kept = allowed.commands
+        await live.current()
+    assert live.config is not None
+    kept = live.config.allowed_commands
 
     assert [command.text for command in first] == ["gh pr list --repo truenas/*"]
     assert unchanged is first
@@ -477,4 +478,21 @@ async def test_allowed_commands_reload_when_the_file_changes(tmp_path: Path, mon
 @pytest.mark.anyio
 async def test_allowed_commands_missing_file(tmp_path: Path) -> None:
     with pytest.raises(FileNotFoundError):
-        await AllowedCommands(f"{tmp_path}/config.yaml").current()
+        await LiveConfig(f"{tmp_path}/config.yaml").current()
+
+
+def test_file_without_allowed_repos(tmp_path: Path) -> None:
+    assert load_config(write(tmp_path, EXAMPLE)).allowed_repos == []
+
+
+def test_allowed_repos_load(tmp_path: Path) -> None:
+    text = EXAMPLE + "allowed_repos:\n  - git@github.com:truenas/*\n  - https://gitlab.example.com/ix/*\n"
+
+    config = load_config(write(tmp_path, text))
+
+    assert config.allowed_repos == ["git@github.com:truenas/*", "https://gitlab.example.com/ix/*"]
+
+
+def test_empty_allowed_repo_is_rejected(tmp_path: Path) -> None:
+    with pytest.raises(ValidationError, match="allowed_repos(.|\n)*at least 1 character"):
+        load_config(write(tmp_path, EXAMPLE + 'allowed_repos:\n  - ""\n'))
