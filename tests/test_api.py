@@ -8,7 +8,7 @@ import httpx2
 import pytest
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
-from starlette.testclient import TestClient
+from starlette.testclient import TestClient, WebSocketTestSession
 
 from tests.conftest import ANSIBLE, FakeVmHerdFs, FakeVmHerdVm, add_organization, add_vms
 from vm_herd.app import create_app
@@ -33,6 +33,13 @@ PET_CREATE = CREATE | {"template": "Ubuntu-CLI"}
 SHARED_OVERLAY = json.dumps(
     {"individual": None, "shared": {"src": "/home/themylogin/Dev/truenas-skills"}, "fallback": None}
 )
+
+
+def receive(socket: WebSocketTestSession) -> Any:
+    # The first poll of a running VM sends codeg_reachable, before or after the socket connects.
+    while (message := socket.receive_json()).get("method") == "codeg_reachable":
+        pass
+    return message
 
 
 def client(
@@ -111,9 +118,9 @@ def test_list_vms_returns_rows_in_order_with_busy_and_mounted_state(database_pat
     fs.items = [cattle_mount("/srv/vm-herd/workdir/truenas/192.168.0.254")]
     with client(database_path, {"192.168.0.254": ["in_progress"]}, fs, running("truenas-192.168.0.254")) as test_client:
         with test_client.websocket_connect("/rpc") as socket:
-            socket.receive_json()
+            receive(socket)
             socket.send_json({"jsonrpc": "2.0", "method": "list_vms", "id": 1})
-            assert socket.receive_json() == {
+            assert receive(socket) == {
                 "jsonrpc": "2.0",
                 "result": [
                     {
@@ -167,28 +174,28 @@ def test_rename_stores_title_and_notifies_every_client(database_path: str) -> No
                     "provision": None,
                 },
             }
-            assert renamer.receive_json() == notification
-            assert renamer.receive_json() == {"jsonrpc": "2.0", "result": None, "id": 1}
-            assert watcher.receive_json() == notification
+            assert receive(renamer) == notification
+            assert receive(renamer) == {"jsonrpc": "2.0", "result": None, "id": 1}
+            assert receive(watcher) == notification
 
     with client(database_path, {}, FakeVmHerdFs(), FakeVmHerdVm()) as test_client:
         with test_client.websocket_connect("/rpc") as socket:
             socket.send_json({"jsonrpc": "2.0", "method": "list_vms", "id": 2})
-            assert socket.receive_json()["result"][0]["title"] == "build box"
+            assert receive(socket)["result"][0]["title"] == "build box"
 
 
 def test_rename_of_unknown_vm_is_invalid_params(database_path: str) -> None:
     with client(database_path, {}, FakeVmHerdFs(), FakeVmHerdVm()) as test_client:
         with test_client.websocket_connect("/rpc") as socket:
             call(socket, "rename_vm", {"id": 7, "title": "x"})
-            assert socket.receive_json()["error"]["code"] == -32602
+            assert receive(socket)["error"]["code"] == -32602
 
 
 def test_unknown_method(database_path: str) -> None:
     with client(database_path, {}, FakeVmHerdFs(), FakeVmHerdVm()) as test_client:
         with test_client.websocket_connect("/rpc") as socket:
             socket.send_json({"jsonrpc": "2.0", "method": "nope", "id": 1})
-            assert socket.receive_json()["error"]["code"] == -32601
+            assert receive(socket)["error"]["code"] == -32601
 
 
 def test_busy_change_reaches_every_client(database_path: str) -> None:
@@ -214,8 +221,8 @@ def test_busy_change_reaches_every_client(database_path: str) -> None:
                     "provision": None,
                 },
             }
-            assert first.receive_json() == notification
-            assert second.receive_json() == notification
+            assert receive(first) == notification
+            assert receive(second) == notification
 
 
 def test_list_organizations_orders_by_order_then_id_with_type(database_path: str) -> None:
@@ -224,7 +231,7 @@ def test_list_organizations_orders_by_order_then_id_with_type(database_path: str
     with client(database_path, {}, FakeVmHerdFs(), FakeVmHerdVm()) as test_client:
         with test_client.websocket_connect("/rpc") as socket:
             socket.send_json({"jsonrpc": "2.0", "method": "list_organizations", "id": 1})
-            assert socket.receive_json()["result"] == [
+            assert receive(socket)["result"] == [
                 {
                     "id": 2,
                     "name": "truenas",
@@ -258,12 +265,12 @@ def test_activate_organization_leaves_only_that_organization_active(database_pat
     with client(database_path, {}, FakeVmHerdFs(), FakeVmHerdVm()) as test_client:
         with test_client.websocket_connect("/rpc") as socket, test_client.websocket_connect("/rpc") as watcher:
             call(socket, "activate_organization", {"id": 1})
-            assert socket.receive_json() == {"jsonrpc": "2.0", "result": None, "id": 1}
+            assert receive(socket) == {"jsonrpc": "2.0", "result": None, "id": 1}
             call(socket, "activate_organization", {"id": 2})
-            assert socket.receive_json() == {"jsonrpc": "2.0", "result": None, "id": 1}
+            assert receive(socket) == {"jsonrpc": "2.0", "result": None, "id": 1}
             assert selection(socket) == [(1, False, None), (2, True, None)]
             call(watcher, "list_organizations", {}, 5)
-            assert watcher.receive_json()["id"] == 5
+            assert receive(watcher)["id"] == 5
 
 
 def test_activate_vm_keeps_the_active_vm_of_other_organizations(database_path: str) -> None:
@@ -275,17 +282,17 @@ def test_activate_vm_keeps_the_active_vm_of_other_organizations(database_path: s
         with test_client.websocket_connect("/rpc") as socket, test_client.websocket_connect("/rpc") as watcher:
             for id in (3, 1, 2):
                 call(socket, "activate_vm", {"id": id})
-                assert socket.receive_json() == {"jsonrpc": "2.0", "result": None, "id": 1}
+                assert receive(socket) == {"jsonrpc": "2.0", "result": None, "id": 1}
             assert selection(socket) == [(1, False, 2), (2, False, 3)]
             call(watcher, "list_organizations", {}, 5)
-            assert watcher.receive_json()["id"] == 5
+            assert receive(watcher)["id"] == 5
 
 
 def test_get_control_returns_the_url_and_the_busy_state(database_path: str) -> None:
     with client(database_path, {}, FakeVmHerdFs(), FakeVmHerdVm()) as test_client:
         with test_client.websocket_connect("/rpc") as socket:
             call(socket, "get_control", {})
-            assert socket.receive_json() == {
+            assert receive(socket) == {
                 "jsonrpc": "2.0",
                 "result": {"url": "http://192.168.0.3:3082", "busy": False},
                 "id": 1,
@@ -302,7 +309,7 @@ def test_activation_of_an_unknown_id_changes_nothing(database_path: str, method:
             call(socket, "activate_vm", {"id": 1}, 2)
             assert [response(socket)["id"] for _ in range(2)] == [1, 2]
             call(socket, method, {"id": id}, 3)
-            assert socket.receive_json()["error"]["code"] == -32602
+            assert receive(socket)["error"]["code"] == -32602
             assert selection(socket) == [(1, True, 1)]
 
 
@@ -356,11 +363,11 @@ def test_reorder_organizations_stores_the_order_and_notifies_every_client(databa
         with test_client.websocket_connect("/rpc") as caller, test_client.websocket_connect("/rpc") as watcher:
             call(caller, "reorder_organizations", {"ids": [2, 1]})
             notification = {"jsonrpc": "2.0", "method": "organizations_reordered", "params": {"ids": [2, 1]}}
-            assert caller.receive_json() == notification
-            assert caller.receive_json() == {"jsonrpc": "2.0", "result": None, "id": 1}
-            assert watcher.receive_json() == notification
+            assert receive(caller) == notification
+            assert receive(caller) == {"jsonrpc": "2.0", "result": None, "id": 1}
+            assert receive(watcher) == notification
             call(caller, "list_organizations", {}, 2)
-            assert [item["name"] for item in caller.receive_json()["result"]] == ["personal", "truenas"]
+            assert [item["name"] for item in receive(caller)["result"]] == ["personal", "truenas"]
 
 
 @pytest.mark.parametrize("ids", [[2], [1, 1], [1, 2, 9]])
@@ -370,9 +377,9 @@ def test_reorder_organizations_without_every_id_once_changes_nothing(database_pa
     with client(database_path, {}, FakeVmHerdFs(), FakeVmHerdVm()) as test_client:
         with test_client.websocket_connect("/rpc") as socket:
             call(socket, "reorder_organizations", {"ids": ids})
-            assert socket.receive_json()["error"]["code"] == -32602
+            assert receive(socket)["error"]["code"] == -32602
             call(socket, "list_organizations", {}, 2)
-            assert [item["name"] for item in socket.receive_json()["result"]] == ["truenas", "personal"]
+            assert [item["name"] for item in receive(socket)["result"]] == ["truenas", "personal"]
 
 
 def test_reorder_vms_stores_the_order_and_notifies_every_client(database_path: str) -> None:
@@ -386,11 +393,11 @@ def test_reorder_vms_stores_the_order_and_notifies_every_client(database_path: s
                 "method": "vms_reordered",
                 "params": {"organization_id": 1, "ids": [3, 1, 2]},
             }
-            assert caller.receive_json() == notification
-            assert caller.receive_json() == {"jsonrpc": "2.0", "result": None, "id": 1}
-            assert watcher.receive_json() == notification
+            assert receive(caller) == notification
+            assert receive(caller) == {"jsonrpc": "2.0", "result": None, "id": 1}
+            assert receive(watcher) == notification
             call(caller, "list_vms", {}, 2)
-            assert [item["id"] for item in caller.receive_json()["result"]] == [3, 1, 2]
+            assert [item["id"] for item in receive(caller)["result"]] == [3, 1, 2]
 
 
 @pytest.mark.parametrize(
@@ -412,9 +419,9 @@ def test_reorder_vms_without_every_vm_of_the_organization_once_changes_nothing(
     with client(database_path, {}, FakeVmHerdFs(), FakeVmHerdVm()) as test_client:
         with test_client.websocket_connect("/rpc") as socket:
             call(socket, "reorder_vms", params)
-            assert socket.receive_json()["error"]["code"] == -32602
+            assert receive(socket)["error"]["code"] == -32602
             call(socket, "list_vms", {}, 2)
-            assert [item["id"] for item in socket.receive_json()["result"]] == [1, 3, 2]
+            assert [item["id"] for item in receive(socket)["result"]] == [1, 3, 2]
 
 
 def test_create_cattle_vm_starts_it_notifies_every_client_and_sends_no_mount(database_path: str) -> None:
@@ -441,11 +448,11 @@ def test_create_cattle_vm_starts_it_notifies_every_client_and_sends_no_mount(dat
                 {"jsonrpc": "2.0", "method": "vm_created", "params": created},
                 {"jsonrpc": "2.0", "method": "vm_updated", "params": started},
             ]
-            assert [creator.receive_json() for _ in range(2)] == notifications
-            assert creator.receive_json() == {"jsonrpc": "2.0", "result": started, "id": 1}
-            assert [watcher.receive_json() for _ in range(2)] == notifications
+            assert [receive(creator) for _ in range(2)] == notifications
+            assert receive(creator) == {"jsonrpc": "2.0", "result": started, "id": 1}
+            assert [receive(watcher) for _ in range(2)] == notifications
             creator.send_json({"jsonrpc": "2.0", "method": "list_vms", "id": 2})
-            assert creator.receive_json()["result"] == [started]
+            assert receive(creator)["result"] == [started]
 
     assert [method for method, _ in vm.calls][:2] == ["create_vm", "start_vm"]
     assert vm.calls[1] == ("start_vm", {"name": "truenas-suspicious-cartwright"})
@@ -502,9 +509,9 @@ def test_template_outside_the_glob_is_invalid_params_and_creates_nothing(databas
     with client(database_path, {}, FakeVmHerdFs(), vm) as test_client:
         with test_client.websocket_connect("/rpc") as socket:
             call(socket, "create_vm", {"organization_id": 1, "name": "box", **PET_CREATE})
-            error = socket.receive_json()["error"]
+            error = receive(socket)["error"]
             socket.send_json({"jsonrpc": "2.0", "method": "list_vms", "id": 2})
-            vms = socket.receive_json()["result"]
+            vms = receive(socket)["result"]
 
     assert error["code"] == -32602
     assert "Ubuntu-CLI" in error["message"]
@@ -529,10 +536,10 @@ def test_failed_machine_creation_leaves_nothing_and_notifies_nobody(
     with client(database_path, {}, FakeVmHerdFs(), vm) as test_client:
         with test_client.websocket_connect("/rpc") as creator, test_client.websocket_connect("/rpc") as watcher:
             call(creator, "create_vm", {"organization_id": 1, "name": "suspicious-cartwright", **CREATE})
-            response = creator.receive_json()["error"]
+            response = receive(creator)["error"]
             assert (response["code"], response["message"].startswith(message)) == (-32000, True)
             watcher.send_json({"jsonrpc": "2.0", "method": "list_vms", "id": 2})
-            assert watcher.receive_json() == {"jsonrpc": "2.0", "result": [], "id": 2}
+            assert receive(watcher) == {"jsonrpc": "2.0", "result": [], "id": 2}
 
     assert not os.path.exists(f"{Path(database_path).parent}/workdir/truenas/suspicious-cartwright")
 
@@ -575,9 +582,9 @@ def test_failed_bind_leaves_nothing_and_sends_no_machine_creation(database_path:
     with client(database_path, {}, fs, vm) as test_client:
         with test_client.websocket_connect("/rpc") as creator, test_client.websocket_connect("/rpc") as watcher:
             call(creator, "create_vm", {"organization_id": 1, "name": "suspicious-cartwright", **CREATE})
-            assert creator.receive_json()["error"] == {"code": -32000, "message": ".claude: is a symlink"}
+            assert receive(creator)["error"] == {"code": -32000, "message": ".claude: is a symlink"}
             watcher.send_json({"jsonrpc": "2.0", "method": "list_vms", "id": 2})
-            assert watcher.receive_json() == {"jsonrpc": "2.0", "result": [], "id": 2}
+            assert receive(watcher) == {"jsonrpc": "2.0", "result": [], "id": 2}
 
     assert [method for method, _ in vm.calls] == []
     assert not os.path.exists(f"{Path(database_path).parent}/workdir/truenas/suspicious-cartwright")
@@ -627,10 +634,10 @@ def test_failed_start_after_creation_keeps_the_vm_stopped(database_path: str, er
     with client(database_path, {}, FakeVmHerdFs(), vm) as test_client:
         with test_client.websocket_connect("/rpc") as socket:
             call(socket, "create_vm", {"organization_id": 1, "name": "suspicious-cartwright", **CREATE})
-            assert socket.receive_json()["method"] == "vm_created"
-            assert socket.receive_json()["error"] == {"code": -32000, "message": message}
+            assert receive(socket)["method"] == "vm_created"
+            assert receive(socket)["error"] == {"code": -32000, "message": message}
             socket.send_json({"jsonrpc": "2.0", "method": "list_vms", "id": 2})
-            vms = socket.receive_json()["result"]
+            vms = receive(socket)["result"]
 
     assert [(item["name"], item["running"], item["ip_pending"]) for item in vms] == [
         ("suspicious-cartwright", False, False)
@@ -643,7 +650,7 @@ def test_list_templates_returns_the_matching_templates_with_their_defaults(datab
     with client(database_path, {}, FakeVmHerdFs(), with_templates()) as test_client:
         with test_client.websocket_connect("/rpc") as socket:
             call(socket, "list_templates", {"organization_id": 1})
-            assert socket.receive_json()["result"] == [
+            assert receive(socket)["result"] == [
                 {"name": "TrueNAS-25.04", "cpus": 2, "memory": 4096, "disks": 2, "disk_size": 8},
                 {"name": "TrueNAS-25.10", "cpus": 4, "memory": 6144, "disks": 6, "disk_size": 16},
             ]
@@ -653,7 +660,7 @@ def test_list_templates_of_unknown_organization_is_invalid_params(database_path:
     with client(database_path, {}, FakeVmHerdFs(), with_templates()) as test_client:
         with test_client.websocket_connect("/rpc") as socket:
             call(socket, "list_templates", {"organization_id": 9})
-            assert socket.receive_json()["error"]["code"] == -32602
+            assert receive(socket)["error"]["code"] == -32602
 
 
 def test_list_templates_with_the_daemon_down_fails(database_path: str) -> None:
@@ -663,7 +670,7 @@ def test_list_templates_with_the_daemon_down_fails(database_path: str) -> None:
     with client(database_path, {}, FakeVmHerdFs(), vm) as test_client:
         with test_client.websocket_connect("/rpc") as socket:
             call(socket, "list_templates", {"organization_id": 1})
-            assert socket.receive_json()["error"] == {"code": -32000, "message": "Connection refused"}
+            assert receive(socket)["error"] == {"code": -32000, "message": "Connection refused"}
 
 
 def test_create_pet_vm_mounts_its_directory_at_dst_with_the_name(database_path: str) -> None:
@@ -707,10 +714,10 @@ def test_failed_pet_mount_keeps_the_vm_and_reports_the_daemon_error(database_pat
     with client(database_path, {}, fs, vm) as test_client:
         with test_client.websocket_connect("/rpc") as socket:
             call(socket, "create_vm", {"organization_id": 2, "name": "workstation", **PET_CREATE})
-            assert socket.receive_json()["method"] == "vm_created"
-            assert socket.receive_json()["error"] == {"code": -32000, "message": "dst: not a directory"}
+            assert receive(socket)["method"] == "vm_created"
+            assert receive(socket)["error"] == {"code": -32000, "message": "dst: not a directory"}
             socket.send_json({"jsonrpc": "2.0", "method": "list_vms", "id": 2})
-            vms = socket.receive_json()["result"]
+            vms = receive(socket)["result"]
 
     assert [(item["name"], item["mounted"], item["running"]) for item in vms] == [("workstation", False, False)]
     assert os.path.isdir(f"{Path(database_path).parent}/workdir/personal/workstation")
@@ -725,15 +732,15 @@ def test_daemon_down_on_pet_creation_names_the_connection_failure(database_path:
     with client(database_path, {}, fs, with_templates()) as test_client:
         with test_client.websocket_connect("/rpc") as socket:
             call(socket, "create_vm", {"organization_id": 2, "name": "workstation", **PET_CREATE})
-            socket.receive_json()
-            assert socket.receive_json()["error"] == {"code": -32000, "message": "Connection refused"}
+            receive(socket)
+            assert receive(socket)["error"] == {"code": -32000, "message": "Connection refused"}
 
 
 def test_create_vm_in_unknown_organization_is_invalid_params(database_path: str) -> None:
     with client(database_path, {}, FakeVmHerdFs(), FakeVmHerdVm()) as test_client:
         with test_client.websocket_connect("/rpc") as socket:
             call(socket, "create_vm", {"organization_id": 9, "name": "x", **CREATE})
-            assert socket.receive_json()["error"]["code"] == -32602
+            assert receive(socket)["error"]["code"] == -32602
 
 
 def test_duplicate_name_creates_nothing(database_path: str) -> None:
@@ -742,9 +749,9 @@ def test_duplicate_name_creates_nothing(database_path: str) -> None:
     with client(database_path, {}, FakeVmHerdFs(), with_templates()) as test_client:
         with test_client.websocket_connect("/rpc") as socket:
             call(socket, "create_vm", {"organization_id": 1, "name": "192.168.0.254", **CREATE})
-            error = socket.receive_json()["error"]
+            error = receive(socket)["error"]
             socket.send_json({"jsonrpc": "2.0", "method": "list_vms", "id": 2})
-            vms = socket.receive_json()["result"]
+            vms = receive(socket)["result"]
 
     assert error["code"] == -32602
     assert "192.168.0.254" in error["message"]
@@ -769,7 +776,7 @@ def test_invalid_names_are_invalid_params(database_path: str) -> None:
         with test_client.websocket_connect("/rpc") as socket:
             for name in ["", "a/b", ".", "..", "a\0b"]:
                 call(socket, "create_vm", {"organization_id": 1, "name": name, **CREATE})
-                assert socket.receive_json()["error"]["code"] == -32602, name
+                assert receive(socket)["error"]["code"] == -32602, name
 
 
 def test_existing_directory_blocks_the_name_and_leaves_no_row(database_path: str) -> None:
@@ -778,9 +785,9 @@ def test_existing_directory_blocks_the_name_and_leaves_no_row(database_path: str
     with client(database_path, {}, FakeVmHerdFs(), with_templates()) as test_client:
         with test_client.websocket_connect("/rpc") as socket:
             call(socket, "create_vm", {"organization_id": 1, "name": "suspicious-cartwright", **CREATE})
-            error = socket.receive_json()["error"]
+            error = receive(socket)["error"]
             socket.send_json({"jsonrpc": "2.0", "method": "list_vms", "id": 2})
-            vms = socket.receive_json()["result"]
+            vms = receive(socket)["result"]
 
     assert error["code"] == -32000
     assert "suspicious-cartwright" in error["message"]
@@ -795,15 +802,15 @@ def test_mount_marks_the_vm_and_unmarks_the_previous_one(database_path: str) -> 
     with client(database_path, {}, fs, FakeVmHerdVm()) as test_client:
         with test_client.websocket_connect("/rpc") as mounter, test_client.websocket_connect("/rpc") as watcher:
             call(mounter, "mount_vm", {"id": 2})
-            messages = [mounter.receive_json() for _ in range(3)]
+            messages = [receive(mounter) for _ in range(3)]
             assert [(m["method"], m["params"]["id"], m["params"]["mounted"]) for m in messages[:2]] == [
                 ("vm_updated", 1, False),
                 ("vm_updated", 2, True),
             ]
             assert messages[2] == {"jsonrpc": "2.0", "result": None, "id": 1}
-            assert [watcher.receive_json()["params"]["id"] for _ in range(2)] == [1, 2]
+            assert [receive(watcher)["params"]["id"] for _ in range(2)] == [1, 2]
             mounter.send_json({"jsonrpc": "2.0", "method": "list_vms", "id": 2})
-            assert [vm["mounted"] for vm in mounter.receive_json()["result"]] == [False, True]
+            assert [vm["mounted"] for vm in receive(mounter)["result"]] == [False, True]
 
     assert fs.calls == [("cattle", "/srv/vm-herd/workdir/truenas/192.168.0.253", "/home/themylogin/Dev/truenas")]
     assert fs.overlays == [None]
@@ -870,12 +877,12 @@ def test_mount_with_a_missing_fallback_store_reports_the_daemon_error(database_p
         fs.error = JsonRpcError("fallback.src: /home/themylogin/Dev/.vm-herd/gone: not a directory", -32602)
         with test_client.websocket_connect("/rpc") as socket:
             call(socket, "mount_vm", {"id": 2})
-            assert socket.receive_json()["error"] == {
+            assert receive(socket)["error"] == {
                 "code": -32000,
                 "message": "fallback.src: /home/themylogin/Dev/.vm-herd/gone: not a directory",
             }
             socket.send_json({"jsonrpc": "2.0", "method": "list_vms", "id": 2})
-            assert [vm["mounted"] for vm in socket.receive_json()["result"]] == [True, False]
+            assert [vm["mounted"] for vm in receive(socket)["result"]] == [True, False]
 
 
 def test_failed_mount_reports_the_daemon_error_and_keeps_the_state(database_path: str) -> None:
@@ -887,12 +894,12 @@ def test_failed_mount_reports_the_daemon_error_and_keeps_the_state(database_path
         fs.error = JsonRpcError("foreign mount at /home/themylogin/Dev/truenas")
         with test_client.websocket_connect("/rpc") as socket:
             call(socket, "mount_vm", {"id": 2})
-            assert socket.receive_json()["error"] == {
+            assert receive(socket)["error"] == {
                 "code": -32000,
                 "message": "foreign mount at /home/themylogin/Dev/truenas",
             }
             socket.send_json({"jsonrpc": "2.0", "method": "list_vms", "id": 2})
-            assert [vm["mounted"] for vm in socket.receive_json()["result"]] == [True, False]
+            assert [vm["mounted"] for vm in receive(socket)["result"]] == [True, False]
 
 
 def test_mount_of_a_pet_or_unknown_vm_is_invalid_params(database_path: str) -> None:
@@ -903,9 +910,9 @@ def test_mount_of_a_pet_or_unknown_vm_is_invalid_params(database_path: str) -> N
     with client(database_path, {}, fs, FakeVmHerdVm()) as test_client:
         with test_client.websocket_connect("/rpc") as socket:
             call(socket, "mount_vm", {"id": 1})
-            assert socket.receive_json()["error"]["code"] == -32602
+            assert receive(socket)["error"]["code"] == -32602
             call(socket, "mount_vm", {"id": 7})
-            assert socket.receive_json()["error"]["code"] == -32602
+            assert receive(socket)["error"]["code"] == -32602
 
     assert fs.calls == []
 
@@ -917,11 +924,11 @@ def test_start_marks_the_vm_running_and_notifies_every_client(database_path: str
     with client(database_path, {}, FakeVmHerdFs(), vm) as test_client:
         with test_client.websocket_connect("/rpc") as starter, test_client.websocket_connect("/rpc") as watcher:
             call(starter, "start_vm", {"id": 1})
-            notification = starter.receive_json()
-            assert starter.receive_json() == {"jsonrpc": "2.0", "result": None, "id": 1}
-            assert watcher.receive_json() == notification
+            notification = receive(starter)
+            assert receive(starter) == {"jsonrpc": "2.0", "result": None, "id": 1}
+            assert receive(watcher) == notification
             starter.send_json({"jsonrpc": "2.0", "method": "list_vms", "id": 2})
-            item = starter.receive_json()["result"][0]
+            item = receive(starter)["result"][0]
 
     assert (item["running"], item["ip_pending"]) == (True, True)
     assert (notification["method"], notification["params"]["running"], notification["params"]["ip_pending"]) == (
@@ -940,12 +947,12 @@ def test_failed_start_reports_the_daemon_error_and_keeps_the_vm_stopped(database
         vm.error = JsonRpcError("name: unknown machine 'truenas-192.168.0.254'")
         with test_client.websocket_connect("/rpc") as socket:
             call(socket, "start_vm", {"id": 1})
-            assert socket.receive_json()["error"] == {
+            assert receive(socket)["error"] == {
                 "code": -32000,
                 "message": "name: unknown machine 'truenas-192.168.0.254'",
             }
             socket.send_json({"jsonrpc": "2.0", "method": "list_vms", "id": 2})
-            item = socket.receive_json()["result"][0]
+            item = receive(socket)["result"][0]
 
     assert (item["running"], item["ip_pending"]) == (False, False)
 
@@ -957,15 +964,15 @@ def test_stop_marks_the_vm_stopped_and_not_busy(database_path: str) -> None:
     statuses: dict[str, list[ConversationStatus]] = {"192.168.0.254": ["in_progress"]}
     with client(database_path, statuses, FakeVmHerdFs(), vm) as test_client:
         with test_client.websocket_connect("/rpc") as socket:
-            assert socket.receive_json()["params"]["busy"] is True
+            assert receive(socket)["params"]["busy"] is True
             call(socket, "start_vm", {"id": 1}, id=3)
-            assert socket.receive_json()["params"]["ip_pending"] is True
-            socket.receive_json()
+            assert receive(socket)["params"]["ip_pending"] is True
+            receive(socket)
             call(socket, "stop_vm", {"id": 1})
-            notification = socket.receive_json()
-            assert socket.receive_json() == {"jsonrpc": "2.0", "result": None, "id": 1}
+            notification = receive(socket)
+            assert receive(socket) == {"jsonrpc": "2.0", "result": None, "id": 1}
             socket.send_json({"jsonrpc": "2.0", "method": "list_vms", "id": 2})
-            item = socket.receive_json()["result"][0]
+            item = receive(socket)["result"][0]
 
     assert (notification["params"]["running"], notification["params"]["busy"]) == (False, False)
     assert (item["running"], item["busy"], item["ip_pending"]) == (False, False, False)
@@ -980,9 +987,9 @@ def test_failed_stop_keeps_the_vm_running(database_path: str) -> None:
         vm.error = JsonRpcError("VBoxManage: error")
         with test_client.websocket_connect("/rpc") as socket:
             call(socket, "stop_vm", {"id": 1})
-            assert socket.receive_json()["error"] == {"code": -32000, "message": "VBoxManage: error"}
+            assert receive(socket)["error"] == {"code": -32000, "message": "VBoxManage: error"}
             socket.send_json({"jsonrpc": "2.0", "method": "list_vms", "id": 2})
-            assert socket.receive_json()["result"][0]["running"] is True
+            assert receive(socket)["result"][0]["running"] is True
 
 
 def test_start_or_stop_of_unknown_vm_is_invalid_params(database_path: str) -> None:
@@ -990,9 +997,9 @@ def test_start_or_stop_of_unknown_vm_is_invalid_params(database_path: str) -> No
     with client(database_path, {}, FakeVmHerdFs(), vm) as test_client:
         with test_client.websocket_connect("/rpc") as socket:
             call(socket, "start_vm", {"id": 7})
-            assert socket.receive_json()["error"]["code"] == -32602
+            assert receive(socket)["error"]["code"] == -32602
             call(socket, "stop_vm", {"id": 7})
-            assert socket.receive_json()["error"]["code"] == -32602
+            assert receive(socket)["error"]["code"] == -32602
 
     assert vm.calls == []
 
@@ -1004,15 +1011,15 @@ def test_refresh_notifies_changed_vms_only_and_clears_their_pending_ip(database_
     with client(database_path, {}, FakeVmHerdFs(), vm) as test_client:
         with test_client.websocket_connect("/rpc") as refresher, test_client.websocket_connect("/rpc") as watcher:
             call(refresher, "start_vm", {"id": 2}, id=3)
-            assert [refresher.receive_json()["params"]["ip_pending"], "id" in refresher.receive_json()] == [True, True]
-            assert watcher.receive_json()["params"]["ip_pending"] is True
+            assert [receive(refresher)["params"]["ip_pending"], "id" in receive(refresher)] == [True, True]
+            assert receive(watcher)["params"]["ip_pending"] is True
             vm.machines.append({"name": "truenas-192.168.0.253", "state": "poweroff"})
             call(refresher, "refresh_vms", {})
-            notification = refresher.receive_json()
-            assert refresher.receive_json() == {"jsonrpc": "2.0", "result": None, "id": 1}
-            assert watcher.receive_json() == notification
+            notification = receive(refresher)
+            assert receive(refresher) == {"jsonrpc": "2.0", "result": None, "id": 1}
+            assert receive(watcher) == notification
             refresher.send_json({"jsonrpc": "2.0", "method": "list_vms", "id": 2})
-            assert [item["running"] for item in refresher.receive_json()["result"]] == [True, False]
+            assert [item["running"] for item in receive(refresher)["result"]] == [True, False]
 
     assert (notification["params"]["id"], notification["params"]["running"], notification["params"]["ip_pending"]) == (
         2,
@@ -1029,9 +1036,9 @@ def test_failed_refresh_keeps_the_states(database_path: str) -> None:
         vm.error = httpx2.ConnectError("Connection refused")
         with test_client.websocket_connect("/rpc") as socket:
             call(socket, "refresh_vms", {})
-            assert socket.receive_json()["error"] == {"code": -32000, "message": "Connection refused"}
+            assert receive(socket)["error"] == {"code": -32000, "message": "Connection refused"}
             socket.send_json({"jsonrpc": "2.0", "method": "list_vms", "id": 2})
-            assert socket.receive_json()["result"][0]["running"] is True
+            assert receive(socket)["result"][0]["running"] is True
 
 
 def test_provision_vm_runs_the_playbook_and_streams_the_output_to_every_client(database_path: str) -> None:
@@ -1040,17 +1047,17 @@ def test_provision_vm_runs_the_playbook_and_streams_the_output_to_every_client(d
     with client(database_path, {}, FakeVmHerdFs(), FakeVmHerdVm()) as test_client:
         with test_client.websocket_connect("/rpc") as caller, test_client.websocket_connect("/rpc") as watcher:
             call(caller, "provision_vm", {"id": 1})
-            started = caller.receive_json()
+            started = receive(caller)
             assert (started["method"], started["params"]["provision"]) == ("vm_updated", "running")
-            assert caller.receive_json() == {"jsonrpc": "2.0", "result": None, "id": 1}
+            assert receive(caller) == {"jsonrpc": "2.0", "result": None, "id": 1}
             call(caller, "provision_vm", {"id": 1}, id=2)
             messages = []
             while True:
-                message = caller.receive_json()
+                message = receive(caller)
                 messages.append(message)
                 if message.get("method") == "vm_updated":
                     break
-            assert watcher.receive_json() == started
+            assert receive(watcher) == started
             assert [m["params"]["id"] for m in messages if m.get("method") == "provision_output"] == [1] * (
                 len(messages) - 2
             )
@@ -1059,12 +1066,12 @@ def test_provision_vm_runs_the_playbook_and_streams_the_output_to_every_client(d
             assert messages[-1]["params"]["provision"] == "done"
             text = "".join(m["params"]["text"] for m in messages if m.get("method") == "provision_output")
             call(caller, "provision_output", {"id": 1}, id=3)
-            output = caller.receive_json()["result"]
+            output = receive(caller)["result"]
             assert output == text
             line = "Provisioning 172.30.0.13: 192.168.0.3:/srv/vm-herd/workdir/truenas/172.30.0.13 on /root/work"
             assert line in output
             caller.send_json({"jsonrpc": "2.0", "method": "list_vms", "id": 4})
-            assert caller.receive_json()["result"][0]["provision"] == "done"
+            assert receive(caller)["result"][0]["provision"] == "done"
 
 
 def test_provision_vm_without_ip_or_of_unknown_vm_fails(database_path: str) -> None:
@@ -1077,11 +1084,11 @@ def test_provision_vm_without_ip_or_of_unknown_vm_fails(database_path: str) -> N
     with client(database_path, {}, FakeVmHerdFs(), FakeVmHerdVm()) as test_client:
         with test_client.websocket_connect("/rpc") as socket:
             call(socket, "provision_vm", {"id": 1})
-            assert socket.receive_json()["error"] == {"code": -32000, "message": "VM 'box' has no IP"}
+            assert receive(socket)["error"] == {"code": -32000, "message": "VM 'box' has no IP"}
             call(socket, "provision_vm", {"id": 99})
-            assert socket.receive_json()["error"]["code"] == -32602
+            assert receive(socket)["error"]["code"] == -32602
             socket.send_json({"jsonrpc": "2.0", "method": "list_vms", "id": 2})
-            assert socket.receive_json()["result"][0]["provision"] is None
+            assert receive(socket)["result"][0]["provision"] is None
 
 
 def test_provision_output_returns_the_stored_text_and_a_restart_fails_an_interrupted_run(database_path: str) -> None:
@@ -1095,14 +1102,14 @@ def test_provision_output_returns_the_stored_text_and_a_restart_fails_an_interru
     with client(database_path, {}, FakeVmHerdFs(), FakeVmHerdVm()) as test_client:
         with test_client.websocket_connect("/rpc") as socket:
             call(socket, "provision_output", {"id": 1})
-            output = socket.receive_json()["result"]
+            output = receive(socket)["result"]
             assert output == "TASK [Mount the work directory]\nvm-herd stopped during this run\n"
             call(socket, "provision_output", {"id": 2})
-            assert socket.receive_json()["result"] == ""
+            assert receive(socket)["result"] == ""
             call(socket, "provision_output", {"id": 99})
-            assert socket.receive_json()["error"]["code"] == -32602
+            assert receive(socket)["error"]["code"] == -32602
             socket.send_json({"jsonrpc": "2.0", "method": "list_vms", "id": 2})
-            assert [item["provision"] for item in socket.receive_json()["result"]] == ["failed", None]
+            assert [item["provision"] for item in receive(socket)["result"]] == ["failed", None]
 
 
 def make_workdir(database_path: str, organization: str, name: str) -> str:
@@ -1123,15 +1130,15 @@ def test_delete_cattle_vm_destroys_the_machine_removes_the_directory_and_notifie
     with client(database_path, {}, fs, vm) as test_client:
         with test_client.websocket_connect("/rpc") as deleter, test_client.websocket_connect("/rpc") as watcher:
             call(deleter, "delete_vm", {"id": 1})
-            messages = [deleter.receive_json() for _ in range(3)]
+            messages = [receive(deleter) for _ in range(3)]
             assert (messages[0]["method"], messages[0]["params"]["running"]) == ("vm_updated", False)
             assert messages[1:] == [
                 {"jsonrpc": "2.0", "method": "vm_deleted", "params": {"id": 1}},
                 {"jsonrpc": "2.0", "result": None, "id": 1},
             ]
-            assert [watcher.receive_json()["method"] for _ in range(2)] == ["vm_updated", "vm_deleted"]
+            assert [receive(watcher)["method"] for _ in range(2)] == ["vm_updated", "vm_deleted"]
             deleter.send_json({"jsonrpc": "2.0", "method": "list_vms", "id": 2})
-            assert deleter.receive_json()["result"] == []
+            assert receive(deleter)["result"] == []
 
     assert vm.calls == [("destroy_vm", {"name": "truenas-192.168.0.254"})]
     assert fs.umounts == []
@@ -1153,7 +1160,7 @@ def test_delete_of_the_mounted_cattle_vm_unmounts_dst(database_path: str, overla
     with client(database_path, {}, fs, running("truenas-192.168.0.254")) as test_client:
         with test_client.websocket_connect("/rpc") as socket:
             call(socket, "delete_vm", {"id": 1})
-            messages = [socket.receive_json() for _ in range(4)]
+            messages = [receive(socket) for _ in range(4)]
 
     assert [(m["method"], m["params"]["mounted"]) for m in messages[:2]] == [
         ("vm_updated", True),
@@ -1175,7 +1182,7 @@ def test_delete_sends_no_umount_when_the_daemon_does_not_show_the_vm(database_pa
             call(socket, "delete_vm", {"id": 1})
             assert response(socket)["result"] is None
             socket.send_json({"jsonrpc": "2.0", "method": "list_vms", "id": 2})
-            remaining = socket.receive_json()["result"]
+            remaining = receive(socket)["result"]
 
     assert fs.umounts == []
     assert [(item["name"], item["mounted"]) for item in remaining] == [("192.168.0.253", src is not None)]
@@ -1203,7 +1210,7 @@ def test_delete_of_a_mounted_pet_unmounts_and_keeps_the_directory(database_path:
             call(socket, "delete_vm", {"id": 1})
             assert response(socket)["result"] is None
             socket.send_json({"jsonrpc": "2.0", "method": "list_vms", "id": 2})
-            assert socket.receive_json()["result"] == []
+            assert receive(socket)["result"] == []
 
     assert vm.calls == [("destroy_vm", {"name": "personal-workstation"})]
     assert fs.calls == []
@@ -1216,7 +1223,7 @@ def test_delete_of_an_unknown_vm_succeeds(database_path: str) -> None:
     with client(database_path, {}, FakeVmHerdFs(), vm) as test_client:
         with test_client.websocket_connect("/rpc") as socket:
             call(socket, "delete_vm", {"id": 99})
-            assert socket.receive_json() == {"jsonrpc": "2.0", "result": None, "id": 1}
+            assert receive(socket) == {"jsonrpc": "2.0", "result": None, "id": 1}
 
     assert vm.calls == []
 
@@ -1241,9 +1248,9 @@ def test_failed_destroy_keeps_everything_and_notifies_nobody(
         vm.error = error
         with test_client.websocket_connect("/rpc") as deleter, test_client.websocket_connect("/rpc") as watcher:
             call(deleter, "delete_vm", {"id": 1})
-            assert deleter.receive_json()["error"] == {"code": -32000, "message": message}
+            assert receive(deleter)["error"] == {"code": -32000, "message": message}
             watcher.send_json({"jsonrpc": "2.0", "method": "list_vms", "id": 2})
-            vms = watcher.receive_json()["result"]
+            vms = receive(watcher)["result"]
 
     assert [(item["name"], item["running"], item["mounted"]) for item in vms] == [("192.168.0.254", True, True)]
     assert fs.calls == []
@@ -1265,14 +1272,14 @@ def test_failed_umount_keeps_the_vm_and_the_next_delete_finishes(database_path: 
             error = {"code": -32000, "message": "unmount /home/themylogin/Dev/truenas: EBUSY"}
             assert response(socket)["error"] == error
             socket.send_json({"jsonrpc": "2.0", "method": "list_vms", "id": 2})
-            assert [(item["running"], item["mounted"]) for item in socket.receive_json()["result"]] == [(False, True)]
+            assert [(item["running"], item["mounted"]) for item in receive(socket)["result"]] == [(False, True)]
             assert os.path.isdir(directory)
 
             fs.umount_error = None
             call(socket, "delete_vm", {"id": 1}, id=3)
             assert response(socket) == {"jsonrpc": "2.0", "result": None, "id": 3}
             socket.send_json({"jsonrpc": "2.0", "method": "list_vms", "id": 4})
-            assert socket.receive_json()["result"] == []
+            assert receive(socket)["result"] == []
 
     assert vm.calls == [("destroy_vm", {"name": "truenas-192.168.0.254"})] * 2
     assert vm.machines == []

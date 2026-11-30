@@ -6,7 +6,7 @@
       ansible.builtin.debug:
         msg: >-
           Provisioning {{ inventory_hostname }}: {{ host_ip }}:{{ workdir_src }} on {{ workdir }},
-          {{ host_ip }}:{{ claude_dir }} on /root/.claude, key {{ ssh_pub_key }}, control key {{ control_codeg_ssh_pub_key }}
+          {{ host_ip }}:{{ claude_dir }} on /root/.claude, key {{ ssh_pub_key }}, control key {{ control_codeg_ssh_pub_key }}, mounts [{% for mount in mounts %}{{ host_ip }}:{{ mount.src }} on {{ mount.dst }} readonly {{ mount.readonly }}{% endfor %}]
 
     - name: Take time like a real run
       ansible.builtin.wait_for:

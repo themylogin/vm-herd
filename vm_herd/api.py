@@ -306,6 +306,7 @@ async def stop_vm(context: Context, id: int) -> Result:
         return Error(-32000, str(error))
     context.running[vm.id] = False
     context.busy.pop(vm.id, None)
+    context.reachable.pop(vm.id, None)
     context.ip_pending.discard(vm.id)
     await broadcast(context, "vm_updated", vm_json(context, vm))
     return Success(None)
@@ -330,6 +331,7 @@ async def delete_vm(context: Context, id: int) -> Result:
         return Error(-32000, str(error))
     context.running.pop(id, None)
     context.busy.pop(id, None)
+    context.reachable.pop(id, None)
     context.ip_pending.discard(id)
     await broadcast(context, "vm_updated", vm_json(context, vm))
     src = context.vm_dir(organization.name, vm.name)

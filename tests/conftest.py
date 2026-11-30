@@ -44,10 +44,12 @@ def add_organization(
     template: str,
     dst: str,
     overlay: str | None = None,
+    mounts: str = "[]",
 ) -> None:
     with Session(create_engine(f"sqlite:///{database_path}")) as session:
         organization = Organization(name=name, title=title, order=order, type=type, template=template, dst=dst)
         organization.overlay = overlay
+        organization.mounts = mounts
         session.add(organization)
         session.commit()
 

@@ -57,6 +57,8 @@ RUN apt-get update \
       python3-yaml \
       python3-websocket \
       axel \
+      procps \
+      psmisc \
  && rm -rf /var/lib/apt/lists/*
 ADD contrib/codeg/codeg.tar /
 ADD contrib/claude-agent-acp/claude-agent-acp.tar /
@@ -64,6 +66,7 @@ RUN mkdir -p /etc/claude-code \
     && echo '{"permissions": {"defaultMode": "bypassPermissions"}}' > /etc/claude-code/managed-settings.json \
     && chmod 0644 /etc/claude-code/managed-settings.json
 COPY control-codeg/start.sh /usr/local/bin/control-codeg-start
+RUN ln -s /opt/claude-agent-acp/lib/node_modules/@agentclientprotocol/claude-agent-acp/node_modules/@anthropic-ai/claude-agent-sdk-linux-x64/claude /usr/bin/claude
 CMD ["control-codeg-start"]
 
 FROM nginx:alpine AS control-codeg

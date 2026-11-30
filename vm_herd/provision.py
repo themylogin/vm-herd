@@ -17,24 +17,25 @@ class ProvisionOutputJson(TypedDict):
 
 async def start(context: Context, vm_id: int) -> None:
     async with context.sessionmaker() as session:
-        rows = await session.execute(select(Vm, Organization.name).join(Organization).where(Vm.id == vm_id))
-        vm, organization_name = rows.one()
+        rows = await session.execute(select(Vm, Organization).join(Organization).where(Vm.id == vm_id))
+        vm, organization = rows.one()
         vm.provision_state = "running"
         vm.provision_output = ""
         await session.commit()
     await broadcast(context, "vm_updated", vm_json(context, vm))
-    context.provisions[vm_id] = asyncio.create_task(run(context, vm, organization_name))
+    context.provisions[vm_id] = asyncio.create_task(run(context, vm, organization))
 
 
-async def run(context: Context, vm: Vm, organization_name: str) -> None:
+async def run(context: Context, vm: Vm, organization: Organization) -> None:
     ansible = context.ansible
     variables = {
         "host_ip": ansible.host_ip,
-        "workdir_src": context.vm_dir(organization_name, vm.name),
+        "workdir_src": context.vm_dir(organization.name, vm.name),
         "workdir": vm.workdir,
         "claude_dir": ansible.claude_dir,
         "ssh_pub_key": ansible.ssh_pub_key,
         "control_codeg_ssh_pub_key": ansible.control_codeg_ssh_pub_key,
+        "mounts": json.loads(organization.mounts),
     }
     command = ["ansible-playbook", "-i", f"{vm.ip},", "-u", "root", "--private-key", ansible.ssh_key]
     command += ["-e", json.dumps(variables), ansible.playbook]

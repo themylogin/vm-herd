@@ -2,6 +2,8 @@ import os
 from typing import Any
 
 from starlette.applications import Starlette
+from starlette.middleware import Middleware
+from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, Response
 from starlette.routing import Route
@@ -10,6 +12,7 @@ import uvicorn
 statuses: list[str] = []
 sessions: list[dict[str, Any]] = []
 connections: dict[str, int | None] = {}
+available = True
 
 
 def authorized(request: Request) -> bool:
@@ -133,6 +136,18 @@ async def set_statuses(request: Request) -> Response:
     return Response()
 
 
+async def set_available(request: Request) -> Response:
+    global available
+    available = (await request.json())["available"]
+    return Response()
+
+
+async def unavailable_api(request: Request, call_next: RequestResponseEndpoint) -> Response:
+    if not available and request.url.path.startswith("/api/"):
+        return Response(status_code=503)
+    return await call_next(request)
+
+
 async def workspace(request: Request) -> Response:
     return HTMLResponse(f"<h1>codeg workspace {request.url.hostname}</h1><input id='scratch'>")
 
@@ -152,8 +167,10 @@ app = Starlette(
         Route("/api/acp_set_config_option", acp_set_config_option, methods=["POST"]),
         Route("/api/get_folder_conversation_turns", get_folder_conversation_turns, methods=["POST"]),
         Route("/control/statuses", set_statuses, methods=["POST"]),
+        Route("/control/available", set_available, methods=["POST"]),
         Route("/workspace", workspace),
-    ]
+    ],
+    middleware=[Middleware(BaseHTTPMiddleware, dispatch=unavailable_api)],
 )
 
 uvicorn.run(app, host="0.0.0.0", port=3080)

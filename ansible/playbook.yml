@@ -31,6 +31,17 @@
         opts: vers=3,local_lock=all,_netdev,nofail,x-systemd.automount
         state: mounted
 
+    - name: Mount the organization directories
+      ansible.posix.mount:
+        path: "{{ item.dst }}"
+        src: "{{ host_ip }}:{{ item.src }}"
+        fstype: nfs
+        opts: "vers=3,local_lock=all,_netdev,nofail,x-systemd.automount{{ ',ro' if item.readonly else '' }}"
+        state: mounted
+      loop: "{{ mounts }}"
+      loop_control:
+        label: "{{ item.dst }}"
+
     - name: Unpack codeg
       ansible.builtin.unarchive:
         src: "{{ playbook_dir }}/../contrib/codeg/codeg.tar"

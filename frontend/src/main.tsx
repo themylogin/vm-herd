@@ -76,45 +76,59 @@ const organizations = store<Organization[]>([])
 const vms = store<Vm[]>([])
 const terminal = store<Terminal>({ id: null, text: "" })
 const control = store<Control>({ url: "", busy: false })
+const reloads = store<Record<number, number>>({})
 
 const url = new URL("/rpc", location.href)
 url.protocol = url.protocol.replace("http", "ws")
-const rpc = await connect(url.href, (method, params) => {
-  if (method === "vm_updated") {
-    const updated = params as Vm
-    vms.set(vms.get().map((vm) => (vm.id === updated.id ? updated : vm)))
-  }
-  if (method === "control_updated") {
-    const updated = params as { busy: boolean }
-    control.set({ ...control.get(), busy: updated.busy })
-  }
-  if (method === "vm_created") {
-    vms.set([...vms.get(), params as Vm])
-  }
-  if (method === "organizations_reordered") {
-    const reordered = params as { ids: number[] }
-    organizations.set(reordered.ids.map((id) => organizations.get().find((organization) => organization.id === id)!))
-  }
-  if (method === "vms_reordered") {
-    const reordered = params as { organization_id: number; ids: number[] }
-    const others = vms.get().filter((vm) => vm.organization_id !== reordered.organization_id)
-    vms.set([...others, ...reordered.ids.map((id) => vms.get().find((vm) => vm.id === id)!)])
-  }
-  if (method === "vm_deleted") {
-    const deleted = params as { id: number }
-    vms.set(vms.get().filter((vm) => vm.id !== deleted.id))
-  }
-  if (method === "provision_output") {
-    const output = params as { id: number; text: string }
-    const current = terminal.get()
-    if (output.id === current.id) {
-      terminal.set({ id: current.id, text: current.text + output.text })
+
+async function resync() {
+  organizations.set((await rpc.call("list_organizations")) as Organization[])
+  vms.set((await rpc.call("list_vms")) as Vm[])
+  control.set((await rpc.call("get_control")) as Control)
+}
+
+const rpc = await connect(
+  url.href,
+  (method, params) => {
+    if (method === "vm_updated") {
+      const updated = params as Vm
+      vms.set(vms.get().map((vm) => (vm.id === updated.id ? updated : vm)))
     }
-  }
-})
-organizations.set((await rpc.call("list_organizations")) as Organization[])
-vms.set((await rpc.call("list_vms")) as Vm[])
-control.set((await rpc.call("get_control")) as Control)
+    if (method === "control_updated") {
+      const updated = params as { busy: boolean }
+      control.set({ ...control.get(), busy: updated.busy })
+    }
+    if (method === "vm_created") {
+      vms.set([...vms.get(), params as Vm])
+    }
+    if (method === "organizations_reordered") {
+      const reordered = params as { ids: number[] }
+      organizations.set(reordered.ids.map((id) => organizations.get().find((organization) => organization.id === id)!))
+    }
+    if (method === "vms_reordered") {
+      const reordered = params as { organization_id: number; ids: number[] }
+      const others = vms.get().filter((vm) => vm.organization_id !== reordered.organization_id)
+      vms.set([...others, ...reordered.ids.map((id) => vms.get().find((vm) => vm.id === id)!)])
+    }
+    if (method === "vm_deleted") {
+      const deleted = params as { id: number }
+      vms.set(vms.get().filter((vm) => vm.id !== deleted.id))
+    }
+    if (method === "codeg_reachable") {
+      const { id } = params as { id: number }
+      reloads.set({ ...reloads.get(), [id]: (reloads.get()[id] ?? 0) + 1 })
+    }
+    if (method === "provision_output") {
+      const output = params as { id: number; text: string }
+      const current = terminal.get()
+      if (output.id === current.id) {
+        terminal.set({ id: current.id, text: current.text + output.text })
+      }
+    }
+  },
+  resync,
+)
+await resync()
 
 const tabList = "flex h-9 w-full items-center justify-start px-2 pt-[3px]"
 const tab =
@@ -177,6 +191,7 @@ function App() {
   const list = useSyncExternalStore(vms.subscribe, vms.get)
   const output = useSyncExternalStore(terminal.subscribe, terminal.get)
   const controlState = useSyncExternalStore(control.subscribe, control.get)
+  const reloadCounts = useSyncExternalStore(reloads.subscribe, reloads.get)
   const organizationList = useSyncExternalStore(organizations.subscribe, organizations.get)
   const [organizationId, setOrganizationId] = useState(() =>
     String((organizations.get().find((organization) => organization.active) ?? organizations.get()[0])?.id),
@@ -202,9 +217,7 @@ function App() {
   const [deleting, setDeleting] = useState<Vm>()
   const [organizationDraft, setOrganizationDraft] = useState<number[]>()
   const [vmDraft, setVmDraft] = useState<number[]>()
-  const [reloads, setReloads] = useState<Record<number, number>>({})
   const dragged = useRef(false)
-  const provisionedIds = useRef(new Set(vms.get().filter((vm) => vm.provision === "done").map((vm) => vm.id)))
   const screen = useRef<HTMLPreElement>(null)
   const ownVms = list.filter((vm) => String(vm.organization_id) === organizationId)
   const remembered = currentVms[organizationId]
@@ -223,17 +236,6 @@ function App() {
       loadOutput(provisioning)
     }
   }, [provisioning, provisionState])
-
-  useEffect(() => {
-    for (const vm of list) {
-      if (vm.provision === "done" && !provisionedIds.current.has(vm.id)) {
-        provisionedIds.current.add(vm.id)
-        if (String(vm.id) === current) {
-          setReloads((counts) => ({ ...counts, [vm.id]: (counts[vm.id] ?? 0) + 1 }))
-        }
-      }
-    }
-  }, [list])
 
   useEffect(() => {
     if (screen.current) {
@@ -564,7 +566,7 @@ function App() {
           .map((vm) => (
             <div key={vm.id} role="tabpanel" hidden={String(vm.id) !== current} className="flex-1">
               {vm.ip !== null && (
-                <iframe key={reloads[vm.id] ?? 0} src={`http://${vm.ip}:3080/workspace`} className="size-full" />
+                <iframe key={reloadCounts[vm.id] ?? 0} src={`http://${vm.ip}:3080/workspace`} className="size-full" />
               )}
             </div>
           ))}

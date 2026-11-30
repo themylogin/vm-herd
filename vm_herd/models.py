@@ -17,6 +17,7 @@ class Organization(Base):
     template: Mapped[str]
     dst: Mapped[str]
     overlay: Mapped[str | None] = mapped_column(Text)
+    mounts: Mapped[str] = mapped_column(Text, server_default="[]")
     active: Mapped[bool] = mapped_column(default=False)
 
 

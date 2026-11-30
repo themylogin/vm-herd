@@ -14,6 +14,10 @@ def set_statuses(ip: str, statuses: list[str]) -> None:
     httpx2.post(f"http://{ip}:3080/control/statuses", json=statuses).raise_for_status()
 
 
+def set_available(ip: str, available: bool) -> None:
+    httpx2.post(f"http://{ip}:3080/control/available", json={"available": available}).raise_for_status()
+
+
 def set_daemon(mount_error: str | None, mounts: list[dict[str, Any]] | None = None) -> None:
     state: dict[str, Any] = {"mounts": mounts or [], "mount_error": mount_error}
     httpx2.post("http://vm-herd-fs:8742/control/state", json=state).raise_for_status()
@@ -62,6 +66,7 @@ def reset() -> Iterator[None]:
     set_statuses("172.30.0.12", [])
     set_statuses("172.30.0.13", [])
     set_statuses("control-codeg", [])
+    set_available("172.30.0.13", True)
     set_daemon(None)
     set_vm_daemon()
     rpc("refresh_vms", {})
@@ -738,33 +743,48 @@ def resolve(page: Page, tab: Locator, name: str) -> None:
     expect(provision_item(page)).to_have_text("Provisioned", timeout=20000)
 
 
-def test_first_provision_reloads_the_current_iframe_once(page: Page) -> None:
-    tab = resolve_current(page, "reload-box")
+def restart_codeg(ip: str) -> None:
+    set_available(ip, False)
+    time.sleep(3)
+    set_available(ip, True)
+
+
+def test_codeg_return_reloads_the_current_iframe_once(page: Page) -> None:
     loads = workspace_loads(page)
+    open_page(page)
+    organization_tabs(page).nth(1).click()
+    wait_for_loads(page, loads, 1)
 
-    resolve(page, tab, "reload-box")
+    restart_codeg("172.30.0.13")
 
-    wait_for_loads(page, loads, 2)
-    provision_item(page).click()
-    dialog = page.get_by_role("dialog")
-    dialog.get_by_role("button", name="Provision again").click()
-    expect(dialog.get_by_role("heading")).to_have_text("reload-box: Provisioned", timeout=20000)
     wait_for_loads(page, loads, 2)
 
 
-def test_first_provision_of_a_hidden_vm_reloads_no_iframe(page: Page) -> None:
-    ensure_vm(4, "hidden-box")
-    tab = resolve_current(page, "visible-box")
+def test_codeg_return_reloads_a_hidden_iframe_and_not_the_current_one(page: Page) -> None:
     loads = workspace_loads(page)
-    resolve(page, tab, "visible-box")
-    wait_for_loads(page, loads, 2)
-    page.keyboard.press("Escape")
+    current_loads: list[str] = []
+    page.on("request", lambda request: current_loads.append(request.url) if "172.30.0.11:3080" in request.url else None)
+    open_page(page)
+    organization_tabs(page).nth(1).click()
+    wait_for_loads(page, loads, 1)
+    organization_tabs(page).first.click()
 
-    resolve(page, vm_tabs(page).filter(has_text="hidden-box"), "hidden-box")
-    page.keyboard.press("Escape")
+    restart_codeg("172.30.0.13")
 
-    expect(tab).to_have_attribute("aria-selected", "true")
     wait_for_loads(page, loads, 2)
+    assert current_loads == ["http://172.30.0.11:3080/workspace"]
+
+
+def test_codeg_return_loads_no_iframe_of_a_tab_never_visited(page: Page) -> None:
+    loads = workspace_loads(page)
+    open_page(page)
+
+    restart_codeg("172.30.0.13")
+    page.wait_for_timeout(3000)
+
+    wait_for_loads(page, loads, 0)
+    organization_tabs(page).nth(1).click()
+    wait_for_loads(page, loads, 1)
 
 
 def menu_items(page: Page) -> Locator:
@@ -1325,3 +1345,69 @@ def test_reload_after_control_opens_the_stored_organization(page: Page) -> None:
 
     expect(organization_tabs(page).nth(1)).to_have_attribute("aria-selected", "true")
     expect(vm_tabs(page)).to_have_text(["172.30.0.13"])
+
+
+class RpcLink:
+    def __init__(self, page: Page) -> None:
+        self.up = True
+        self.routes: list[WebSocketRoute] = []
+        page.route_web_socket("**/rpc", self.route)
+
+    def route(self, route: WebSocketRoute) -> None:
+        if not self.up:
+            route.close()
+            return
+        route.connect_to_server()
+        self.routes.append(route)
+
+    def drop(self) -> None:
+        self.up = False
+        for route in self.routes:
+            route.close()
+        self.routes.clear()
+
+
+def test_notifications_arrive_after_a_reconnect(page: Page) -> None:
+    link = RpcLink(page)
+    loads: list[str] = []
+    page.on("request", lambda request: loads.append(request.url) if "172.30.0.11:3080" in request.url else None)
+    open_page(page)
+    expect(vm_tabs(page).first.get_by_label("Idle")).to_be_visible()
+
+    link.drop()
+    set_statuses("172.30.0.11", ["in_progress"])
+    page.wait_for_timeout(3000)
+    expect(vm_tabs(page).first.get_by_label("Idle")).to_be_visible()
+    link.up = True
+
+    expect(vm_tabs(page).first.get_by_label("Busy")).to_be_visible(timeout=10000)
+    set_statuses("172.30.0.11", ["pending_review"])
+    expect(vm_tabs(page).first.get_by_label("Idle")).to_be_visible(timeout=10000)
+    assert loads == ["http://172.30.0.11:3080/workspace"]
+
+
+def test_vm_created_while_disconnected_appears_after_a_reconnect(page: Page) -> None:
+    link = RpcLink(page)
+    rpc("activate_organization", {"id": 4})
+    page.goto("/")
+    expect(organization_tabs(page).nth(3)).to_have_attribute("aria-selected", "true")
+
+    link.drop()
+    ensure_vm(4, "gap-box")
+    page.wait_for_timeout(1000)
+    expect(vm_tabs(page).filter(has_text="gap-box")).to_have_count(0)
+    link.up = True
+
+    expect(vm_tabs(page).filter(has_text="gap-box")).to_have_count(1, timeout=10000)
+    rpc("delete_vm", {"id": vm_id("gap-box")})
+
+
+def test_mount_while_disconnected_shows_not_connected(page: Page) -> None:
+    link = RpcLink(page)
+    open_page(page)
+    link.drop()
+    page.wait_for_timeout(500)
+
+    choose_menu_item(vm_tabs(page).first, page, "Mount")
+
+    close_error_dialog(page, "Not connected")

@@ -594,24 +594,6 @@ Left of the tab label, a running VM with `ip_pending` `true` or `provision` `"ru
 - **WHEN** the page receives `vm_updated` with `"ip_pending": false` and `"provision": "done"` for `ip-box`
 - **THEN** the tab shows a green checkmark
 
-### Requirement: Reload after the first provision
-When `provision` of a VM becomes `"done"` and the page has not seen that VM with `provision` `"done"` before, the page SHALL reload the iframe of that VM if its tab is current. A later run that ends in `"done"` SHALL not reload the iframe.
-
-#### Scenario: First provision of the current VM
-- **GIVEN** the tab of `prov-box` is current and its iframe shows `http://172.30.0.13:3080/workspace`
-- **WHEN** the first provision run of `prov-box` ends with `"done"`
-- **THEN** the iframe of `prov-box` loads its page again
-
-#### Scenario: Provision again
-- **GIVEN** the tab of `prov-box` is current and the page has seen `prov-box` with `provision` `"done"`
-- **WHEN** the user clicks "Provision again" and the run ends with `"done"`
-- **THEN** the iframe of `prov-box` was not reloaded
-
-#### Scenario: VM not current
-- **GIVEN** the tab of `prov-box` is not current
-- **WHEN** the first provision run of `prov-box` ends with `"done"`
-- **THEN** the current iframe was not reloaded
-
 ### Requirement: Rename by double-click
 A double-click on a VM tab SHALL replace the label with the same text field as "Rename" in the context menu.
 
@@ -743,3 +725,48 @@ The Control tab SHALL show a steering wheel icon, then the status icon, then the
 - **GIVEN** the Control tab shows a spinner
 - **WHEN** the page receives `control_updated` with `"busy": false`
 - **THEN** the Control tab shows a green checkmark
+
+### Requirement: Reconnect after a lost connection
+When the WebSocket to `/rpc` closes, the page SHALL open a new one. It SHALL try again every 2 seconds until a connection succeeds. The page SHALL not reload itself. The selected organization, the current VM tabs and the codeg frames SHALL stay as they are.
+
+#### Scenario: Notifications arrive after a reconnect
+- **GIVEN** the page is open and its connection to `/rpc` dropped
+- **WHEN** the backend accepts connections again, and an open codeg tab of the current VM changes to `in_progress`
+- **THEN** the tab shows the busy spinner within 10 seconds
+- **AND** the current iframe was not reloaded
+
+### Requirement: Resync after a reconnect
+After a new connection succeeds, the page SHALL load `list_organizations`, `list_vms` and `get_control` again and SHALL show their result.
+
+#### Scenario: VM created while disconnected
+- **GIVEN** the page is open and its connection to `/rpc` dropped
+- **WHEN** another client creates a VM in the selected organization, and the page reconnects
+- **THEN** the page shows the tab of the new VM without a page reload
+
+### Requirement: Calls while disconnected
+A call made while the page has no connection SHALL fail with the message `Not connected`. A call whose answer was pending when the connection closed SHALL fail with the message `Connection lost`. The page SHALL show these messages like every other call error.
+
+#### Scenario: Action while disconnected
+- **GIVEN** the page is open and its connection to `/rpc` dropped
+- **WHEN** the user chooses "Mount" on a VM tab
+- **THEN** a dialog titled `Error` shows `Not connected`
+
+### Requirement: Reload after codeg returns
+When the page receives `codeg_reachable` for a VM, it SHALL reload the iframe of that VM, whether its tab is current or hidden. A VM with no iframe on the page SHALL get none from the notification. Other iframes SHALL stay as they are.
+
+#### Scenario: Current frame reloads
+- **GIVEN** the tab of `boot-box` is current and its iframe shows `http://172.30.0.13:3080/workspace`
+- **WHEN** the codeg of `boot-box` becomes unreachable and then reachable again
+- **THEN** the iframe of `boot-box` loads its page again, once
+
+#### Scenario: Hidden frame reloads
+- **GIVEN** the user visited the tab of `boot-box` and then made another VM tab current
+- **WHEN** the codeg of `boot-box` becomes unreachable and then reachable again
+- **THEN** the iframe of `boot-box` loads its page again, once
+- **AND** the current iframe was not reloaded
+
+#### Scenario: Never visited tab
+- **GIVEN** the user never clicked the tab of `boot-box`
+- **WHEN** the codeg of `boot-box` becomes unreachable and then reachable again
+- **THEN** the page loads no iframe
+- **AND** a later click on the tab loads its iframe once

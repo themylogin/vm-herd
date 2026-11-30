@@ -51,6 +51,7 @@ class Context:
     control_url: str
     control_busy: bool = False
     busy: dict[int, bool] = field(default_factory=dict)
+    reachable: dict[int, bool] = field(default_factory=dict)
     mounted: dict[int, int] = field(default_factory=dict)
     running: dict[int, bool] = field(default_factory=dict)
     ip_pending: set[int] = field(default_factory=set)
@@ -91,6 +92,7 @@ async def apply_states(context: Context, items: list[MachineJson]) -> list[Vm]:
             context.running[vm.id] = running
             if not running:
                 context.busy.pop(vm.id, None)
+                context.reachable.pop(vm.id, None)
                 context.ip_pending.discard(vm.id)
     return changed
 

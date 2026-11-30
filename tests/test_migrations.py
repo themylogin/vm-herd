@@ -93,3 +93,29 @@ def test_active_flags_start_false_and_go_away_on_downgrade(tmp_path: str, monkey
         for table in ("organization", "vm"):
             columns = [row[1] for row in connection.execute(text(f"PRAGMA table_info({table})"))]
             assert "active" not in columns
+
+
+def test_mounts_start_empty_and_go_away_on_downgrade(tmp_path: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DATABASE_PATH", f"{tmp_path}/vm-herd.db")
+    config = Config()
+    config.set_main_option("script_location", "migrations")
+    command.upgrade(config, "3b39eeb3c453")
+    engine = create_engine(f"sqlite:///{tmp_path}/vm-herd.db")
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                'INSERT INTO organization (id, name, title, "order", type, template, dst) '
+                "VALUES (1, 'truenas', 'TrueNAS', 0, 'cattle', '*', '/')"
+            )
+        )
+
+    command.upgrade(config, "head")
+
+    with engine.connect() as connection:
+        assert connection.execute(text("SELECT mounts FROM organization")).all() == [("[]",)]
+
+    command.downgrade(config, "3b39eeb3c453")
+
+    with engine.connect() as connection:
+        columns = [row[1] for row in connection.execute(text("PRAGMA table_info(organization)"))]
+        assert "mounts" not in columns

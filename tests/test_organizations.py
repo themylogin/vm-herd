@@ -41,6 +41,7 @@ def test_example_file_loads(tmp_path: Path) -> None:
         "type": "pet",
         "template": "Ubuntu-CLI",
         "dst": "/home/themylogin/Dev/%s",
+        "mounts": [],
         "overlay": None,
     }
 
@@ -148,6 +149,58 @@ def test_invalid_overlay_is_rejected(tmp_path: Path, text: str, message: str) ->
     ],
 )
 def test_invalid_file_is_rejected(tmp_path: Path, text: str, message: str) -> None:
+    with pytest.raises(ValidationError, match=message):
+        load_config(write(tmp_path, text))
+
+
+def test_mounts_load_for_cattle_and_pet(tmp_path: Path) -> None:
+    text = EXAMPLE.replace(
+        "    dst: /home/themylogin/Dev/truenas\n",
+        "    dst: /home/themylogin/Dev/truenas\n"
+        "    mounts:\n"
+        "      - src: /home/themylogin/Dev/.vm-herd/truenas/git\n"
+        "        dst: /root/.config/git\n"
+        "        readonly: true\n",
+    ).replace(
+        "    dst: /home/themylogin/Dev/%s\n",
+        "    dst: /home/themylogin/Dev/%s\n"
+        "    mounts:\n"
+        "      - src: /home/themylogin/Dev/.vm-herd/personal/git\n"
+        "        dst: /root/.config/git\n",
+    )
+
+    config = load_config(write(tmp_path, text))
+
+    assert [mount.model_dump() for mount in config.organizations["truenas"].mounts] == [
+        {"src": "/home/themylogin/Dev/.vm-herd/truenas/git", "dst": "/root/.config/git", "readonly": True}
+    ]
+    assert [mount.model_dump() for mount in config.organizations["personal"].mounts] == [
+        {"src": "/home/themylogin/Dev/.vm-herd/personal/git", "dst": "/root/.config/git", "readonly": False}
+    ]
+
+
+@pytest.mark.parametrize(
+    ("mounts", "message"),
+    [
+        ("      - src: /home/themylogin/Dev/.vm-herd/truenas/git\n        dst: .config/git\n", "absolute path"),
+        ("      - src: git\n        dst: /root/.config/git\n", "absolute path"),
+        (
+            "      - src: /home/themylogin/Dev/.vm-herd/truenas/git\n        dst: /root/.config/git\n"
+            "        owner: root\n",
+            "owner",
+        ),
+        (
+            "      - src: /home/themylogin/Dev/.vm-herd/truenas/git\n        dst: /root/.config/git\n"
+            "      - src: /home/themylogin/Dev/.vm-herd/truenas/git2\n        dst: /root/.config/git\n",
+            "mounts has /root/.config/git more than once",
+        ),
+    ],
+)
+def test_invalid_mounts_are_rejected(tmp_path: Path, mounts: str, message: str) -> None:
+    text = EXAMPLE.replace(
+        "    dst: /home/themylogin/Dev/truenas\n", "    dst: /home/themylogin/Dev/truenas\n    mounts:\n" + mounts
+    )
+
     with pytest.raises(ValidationError, match=message):
         load_config(write(tmp_path, text))
 
@@ -309,6 +362,31 @@ def test_sync_stores_the_shared_overlay_of_a_pet(database_path: str, tmp_path: P
         "shared": {"src": "/home/themylogin/Dev/personal-skills"},
         "fallback": None,
     }
+
+
+def test_sync_stores_the_mounts_and_empties_them_with_the_file(database_path: str, tmp_path: Path) -> None:
+    text = EXAMPLE.replace(
+        "    dst: /home/themylogin/Dev/truenas\n",
+        "    dst: /home/themylogin/Dev/truenas\n"
+        "    mounts:\n"
+        "      - src: /home/themylogin/Dev/.vm-herd/truenas/git\n"
+        "        dst: /root/.config/git\n"
+        "        readonly: true\n",
+    )
+
+    sync(database_path, tmp_path, text)
+
+    with Session(create_engine(f"sqlite:///{database_path}")) as session:
+        stored = list(session.scalars(select(Organization.mounts).order_by(Organization.id)))
+    assert stored == [
+        '[{"src": "/home/themylogin/Dev/.vm-herd/truenas/git", "dst": "/root/.config/git", "readonly": true}]',
+        "[]",
+    ]
+
+    sync(database_path, tmp_path, EXAMPLE)
+
+    with Session(create_engine(f"sqlite:///{database_path}")) as session:
+        assert list(session.scalars(select(Organization.mounts).order_by(Organization.id))) == ["[]", "[]"]
 
 
 def test_sync_keeps_organizations_removed_from_the_file(database_path: str, tmp_path: Path) -> None:

@@ -13,7 +13,7 @@ from vm_herd.models import Vm
 DEBUG_LINE = (
     "Provisioning 172.30.0.13: 192.168.0.3:/srv/vm-herd/workdir/truenas/box on /root/work, "
     "192.168.0.3:/home/themylogin/Dev/.claude on /root/.claude, key /ssh/id_rsa.pub, "
-    "control key /ssh/control-codeg/id_rsa.pub"
+    "control key /ssh/control-codeg/id_rsa.pub, mounts []"
 )
 
 
@@ -25,8 +25,10 @@ def context_for(database_path: str) -> Context:
     )
 
 
-def seed(database_path: str, ip: str, state: str | None = None, output: str = "") -> None:
-    add_organization(database_path, "truenas", "TrueNAS", 0, "cattle", "TrueNAS-*", "/home/themylogin/Dev/truenas")
+def seed(database_path: str, ip: str, state: str | None = None, output: str = "", mounts: str = "[]") -> None:
+    add_organization(
+        database_path, "truenas", "TrueNAS", 0, "cattle", "TrueNAS-*", "/home/themylogin/Dev/truenas", mounts=mounts
+    )
     with Session(create_engine(f"sqlite:///{database_path}")) as session:
         vm = Vm(
             organization_id=1, name="box", ip=ip, title="box", order=0, workdir="/root/work", provision_output=output
@@ -76,6 +78,21 @@ async def test_successful_run_stores_done_and_streams_every_line(
     assert "".join(str(line) for line in lines) == output
     assert all(str(line).endswith("\n") for line in lines)
     assert context.provisions == {}
+
+
+@pytest.mark.anyio
+async def test_run_passes_the_mounts_of_the_organization(database_path: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    mounts = '[{"src": "/home/themylogin/Dev/.vm-herd/truenas/git", "dst": "/root/.config/git", "readonly": true}]'
+    seed(database_path, "172.30.0.13", mounts=mounts)
+    context = context_for(database_path)
+    record_broadcasts(monkeypatch)
+
+    await provision.start(context, 1)
+    await context.provisions[1]
+
+    state, output = stored(database_path)
+    assert state == "done"
+    assert "mounts [192.168.0.3:/home/themylogin/Dev/.vm-herd/truenas/git on /root/.config/git readonly True]" in output
 
 
 @pytest.mark.anyio

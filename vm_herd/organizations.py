@@ -63,6 +63,14 @@ class Overlay(BaseModel):
     fallback: FallbackOverlay | None = None
 
 
+class Mount(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    src: Annotated[str, AfterValidator(absolute_path)]
+    dst: Annotated[str, AfterValidator(absolute_path)]
+    readonly: bool = False
+
+
 class SharedOverlayJson(TypedDict):
     src: str
 
@@ -80,12 +88,22 @@ class OrganizationConfig(BaseModel):
     type: Literal["cattle", "pet"]
     template: str = Field(min_length=1)
     dst: Annotated[str, AfterValidator(absolute_path)]
+    mounts: list[Mount] = []
     overlay: Overlay | None = None
 
     @model_validator(mode="after")
     def pet_dst_has_placeholder(self) -> Self:
         if self.type == "pet" and "%s" not in self.dst:
             raise ValueError("dst of a pet organization must contain %s")
+        return self
+
+    @model_validator(mode="after")
+    def mount_dst_unique(self) -> Self:
+        seen: set[str] = set()
+        for mount in self.mounts:
+            if mount.dst in seen:
+                raise ValueError(f"mounts has {mount.dst} more than once")
+            seen.add(mount.dst)
         return self
 
     @model_validator(mode="after")
@@ -120,6 +138,7 @@ def sync_organizations(session: Session, config: Config) -> None:
         row.type = organization.type
         row.template = organization.template
         row.dst = organization.dst
+        row.mounts = json.dumps([mount.model_dump() for mount in organization.mounts])
         row.overlay = None
         if organization.overlay is not None:
             row.overlay = json.dumps(organization.overlay.model_dump())
