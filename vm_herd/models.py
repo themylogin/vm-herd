@@ -30,6 +30,7 @@ class Vm(Base):
     name: Mapped[str]
     ip: Mapped[str | None]
     title: Mapped[str]
+    template: Mapped[str]
     order: Mapped[int]
     workdir: Mapped[str]
     provision_state: Mapped[str | None]

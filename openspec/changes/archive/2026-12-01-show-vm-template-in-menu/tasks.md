@@ -1,0 +1,15 @@
+# Tasks
+
+## 1. Backend stores and returns the template
+
+- [x] 1.1 Add `migrations/versions/2026-12-01_<HH-MM>-add_vm_template.py` with `down_revision` `9f745789fb3b`: `upgrade` adds `sa.Column("template", sa.String(), nullable=False, server_default="")` to `vm` through `op.batch_alter_table`; `downgrade` drops it. Add `template: Mapped[str]` to `Vm` in `vm_herd/models.py` and `template=""` to the `Vm(...)` in `vm_herd/seed.py` and to every test-side `Vm(...)` in `tests/` (the ORM inserts `NULL` for an unset attribute). Add a test in `tests/test_migrations.py` that upgrades to `9f745789fb3b`, inserts a VM row, upgrades to `head`, and asserts `SELECT template FROM vm` returns `[("",)]`. Verify with `docker compose --profile check run --rm --build check`.
+- [x] 1.2 Add `template: str` to `VmJson` and `"template": vm.template` to `vm_json` in `vm_herd/context.py`. In `create_vm` in `vm_herd/api.py`, pass `template=template` to the `Vm(...)` constructor. Update every full item literal in `tests/test_api.py` with `"template": ""` for VMs added through `add_vms` and `"template": "TrueNAS-25.10"` (or the template the test uses) for VMs created through `create_vm`; cover `list_vms`, the `create_vm` result, `vm_created` and `vm_updated`. Add `test_list_vms_returns_the_template_of_a_created_vm` that calls `create_vm` with `"template": "TrueNAS-25.10"` and asserts the later `list_vms` item has `"template": "TrueNAS-25.10"`. Verify that `docker compose --profile check run --rm --build check` passes ruff, mypy and pytest.
+
+## 2. Frontend template line
+
+- [x] 2.1 In `frontend/src/main.tsx`, add `template: string` to the `Vm` type. After the IP `ContextMenuLabel`, render `{cattle && vm.template !== "" && <ContextMenuLabel>{vm.template}</ContextMenuLabel>}`. Verify with `docker compose build frontend`.
+- [x] 2.2 In `tests/e2e/test_ui.py`: extend `test_menu_items_follow_the_order_with_icons` (VM `order-box` created with template `Four`) to expect the menu to contain `172.30.0.13 (order-box)Four` before the first item, with `menu(page).get_by_text("Four", exact=True)` visible; add `test_cattle_menu_has_no_template_line_for_a_seeded_vm` that right-clicks the first tab of `One` and asserts the menu text matches `^172\.30\.0\.11 \(172\.30\.0\.11\)` directly followed by the first item text; add `test_pet_menu_has_no_template_line` that creates `pet-box` in organization 5 through `rpc("create_vm", ...)` with template `Five` (organization 2 holds the seeded pet VM that other tests use), right-clicks its tab and asserts the menu does not contain the text `Two` before the first item. Run `docker compose -f compose.yaml -f compose.e2e.yaml run --rm --build e2e` and then `down -v`. Verify that all e2e tests pass.
+
+## 3. Documentation
+
+- [x] 3.1 In `README.md`, extend the sentence about the cattle menu (IP and machine name in parentheses) with: the next line shows the template the VM was created from; a VM created before this version shows no template line. Verify that the README states both facts.

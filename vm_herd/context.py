@@ -20,6 +20,7 @@ class VmJson(TypedDict):
     name: str
     ip: str | None
     title: str
+    template: str
     busy: bool
     mounted: bool
     running: bool
@@ -75,6 +76,7 @@ def vm_json(context: Context, vm: Vm) -> VmJson:
         "name": vm.name,
         "ip": vm.ip,
         "title": vm.title,
+        "template": vm.template,
         "busy": context.busy.get(vm.id, False),
         "mounted": context.mounted.get(vm.organization_id) == vm.id,
         "running": context.running.get(vm.id, False),

@@ -45,6 +45,77 @@ async def test_create_vm_posts_all_params_to_api_and_returns_the_machine() -> No
 
 
 @pytest.mark.anyio
+async def test_create_vm_from_iso_posts_a_null_template_and_the_iso() -> None:
+    machine = {"name": "template-build-Ubuntu-CLI", "state": "poweroff", "mac": "08:00:27:5e:1a:9f"}
+    requests: list[httpx2.Request] = []
+    async with httpx2.AsyncClient(transport=daemon(requests, {"jsonrpc": "2.0", "id": 1, "result": machine})) as http:
+        result = await VmHerdVm("http://host.docker.internal:8743", http).create_vm_from_iso(
+            "template-build-Ubuntu-CLI",
+            "Debian_64",
+            4,
+            6144,
+            1,
+            100,
+            "enp3s0.30",
+            False,
+            "/home/themylogin/Dev/.vm-herd/vm-herd/cache/ubuntu-26.04.1-live-server-amd64-remaster-v1.iso",
+        )
+
+    assert result == machine
+    assert json.loads(requests[0].content) == {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "create_vm",
+        "params": {
+            "name": "template-build-Ubuntu-CLI",
+            "template": None,
+            "os_type": "Debian_64",
+            "cpus": 4,
+            "memory": 6144,
+            "disks": 1,
+            "disk_size": 100,
+            "bridge_adapter": "enp3s0.30",
+            "efi": False,
+            "iso": "/home/themylogin/Dev/.vm-herd/vm-herd/cache/ubuntu-26.04.1-live-server-amd64-remaster-v1.iso",
+        },
+    }
+
+
+@pytest.mark.anyio
+async def test_create_template_posts_the_machine_name_and_the_template() -> None:
+    requests: list[httpx2.Request] = []
+    async with httpx2.AsyncClient(transport=daemon(requests, {"jsonrpc": "2.0", "id": 1, "result": None})) as http:
+        await VmHerdVm("http://host.docker.internal:8743", http).create_template(
+            "template-build-Ubuntu-CLI", "Ubuntu-CLI", {"workdir": "/root/work", "vm": {"cpus": 4}}
+        )
+
+    assert json.loads(requests[0].content) == {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "create_template",
+        "params": {
+            "vm": "template-build-Ubuntu-CLI",
+            "name": "Ubuntu-CLI",
+            "template": {"workdir": "/root/work", "vm": {"cpus": 4}},
+        },
+    }
+
+
+@pytest.mark.anyio
+async def test_eject_iso_sends_the_machine_name() -> None:
+    requests: list[httpx2.Request] = []
+    async with httpx2.AsyncClient(transport=daemon(requests, {"jsonrpc": "2.0", "id": 1, "result": None})) as http:
+        await VmHerdVm("http://host.docker.internal:8743", http).eject_iso("template-build-Ubuntu-CLI")
+
+    assert json.loads(requests[0].content) == {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "eject_iso",
+        "params": {"name": "template-build-Ubuntu-CLI"},
+    }
+
+
+@pytest.mark.anyio
 async def test_list_templates_and_list_vms_return_the_items() -> None:
     templates = [{"name": "TrueNAS-25.10", "template": {"vm": {"cpus": 4}}}]
     machines = [{"name": "build", "state": "running", "mac": "08:00:27:a1:b2:c3"}]

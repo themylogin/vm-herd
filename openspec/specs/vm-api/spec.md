@@ -14,13 +14,13 @@ The backend SHALL serve JSON-RPC 2.0 over a WebSocket at path `/rpc`. Each text 
 - **THEN** the backend answers with error code `-32601`
 
 ### Requirement: List VMs
-The method `list_vms` SHALL return every row of the `vm` table, ordered by `order` and then by `id`. Each item SHALL have `id`, `organization_id`, `name`, `ip`, `title`, `busy`, `mounted`, `running`, `ip_pending` and `provision`. `ip` SHALL be `null` for a VM without an IP. `ip_pending` SHALL be `true` while the backend resolves the IP of the VM. `provision` SHALL be the provision state of the VM: `null`, `"running"`, `"failed"` or `"done"`.
+The method `list_vms` SHALL return every row of the `vm` table, ordered by `order` and then by `id`. Each item SHALL have `id`, `organization_id`, `name`, `ip`, `title`, `template`, `busy`, `mounted`, `running`, `ip_pending` and `provision`. `ip` SHALL be `null` for a VM without an IP. `template` SHALL be the template name given to `create_vm`, or the empty string for a VM that was added without one. `ip_pending` SHALL be `true` while the backend resolves the IP of the VM. `provision` SHALL be the provision state of the VM: `null`, `"running"`, `"failed"` or `"done"`.
 
 #### Scenario: Two VMs
-- **GIVEN** the table has VM 1 (`192.168.0.254`, organization 1) and VM 2 (`192.168.0.198`, organization 2), both with `name` equal to `ip`
+- **GIVEN** the table has VM 1 (`192.168.0.254`, organization 1) and VM 2 (`192.168.0.198`, organization 2), both with `name` equal to `ip` and no template
 - **AND** VM 1 is running, busy and mounted, and VM 2 is not running
 - **WHEN** a client calls `list_vms`
-- **THEN** the result is `[{"id": 1, "organization_id": 1, "name": "192.168.0.254", "ip": "192.168.0.254", "title": "192.168.0.254", "busy": true, "mounted": true, "running": true, "ip_pending": false, "provision": null}, {"id": 2, "organization_id": 2, "name": "192.168.0.198", "ip": "192.168.0.198", "title": "192.168.0.198", "busy": false, "mounted": false, "running": false, "ip_pending": false, "provision": null}]`
+- **THEN** the result is `[{"id": 1, "organization_id": 1, "name": "192.168.0.254", "ip": "192.168.0.254", "title": "192.168.0.254", "template": "", "busy": true, "mounted": true, "running": true, "ip_pending": false, "provision": null}, {"id": 2, "organization_id": 2, "name": "192.168.0.198", "ip": "192.168.0.198", "title": "192.168.0.198", "template": "", "busy": false, "mounted": false, "running": false, "ip_pending": false, "provision": null}]`
 
 #### Scenario: Reordered VMs
 - **GIVEN** organization 1 has VM 1 and VM 2
@@ -31,6 +31,11 @@ The method `list_vms` SHALL return every row of the `vm` table, ordered by `orde
 - **GIVEN** VM 3 was created through `create_vm`
 - **WHEN** a client calls `list_vms`
 - **THEN** the item of VM 3 has `"ip": null`
+
+#### Scenario: Created VM keeps its template
+- **GIVEN** VM 3 was created through `create_vm` with `"template": "TrueNAS-25.10"`
+- **WHEN** a client calls `list_vms`
+- **THEN** the item of VM 3 has `"template": "TrueNAS-25.10"`
 
 #### Scenario: Provisioned VM
 - **GIVEN** the last provision run of VM 1 ended with success
@@ -60,9 +65,9 @@ The method `rename_vm` with params `id` and `title` SHALL store `title` in the `
 The backend SHALL send the notification `vm_updated` to every connected client when the title, the busy state, the mounted state, the running state, the `ip`, the `ip_pending` state or the `provision` state of a VM changes. Its params SHALL be the VM in the `list_vms` item shape.
 
 #### Scenario: Busy change
-- **GIVEN** two clients are connected and VM 1 is running
+- **GIVEN** two clients are connected and VM 1 is running and has no template
 - **WHEN** VM 1 becomes busy
-- **THEN** both clients receive `{"jsonrpc": "2.0", "method": "vm_updated", "params": {"id": 1, "organization_id": 1, "name": "192.168.0.254", "ip": "192.168.0.254", "title": "192.168.0.254", "busy": true, "mounted": false, "running": true, "ip_pending": false, "provision": null}}`
+- **THEN** both clients receive `{"jsonrpc": "2.0", "method": "vm_updated", "params": {"id": 1, "organization_id": 1, "name": "192.168.0.254", "ip": "192.168.0.254", "title": "192.168.0.254", "template": "", "busy": true, "mounted": false, "running": true, "ip_pending": false, "provision": null}}`
 
 #### Scenario: Rename reaches other clients
 - **GIVEN** two clients are connected
@@ -114,13 +119,13 @@ The method `list_organizations` SHALL return every row of the `organization` tab
 - **AND** the item of organization 1 has `"active": false` and `"active_vm_id": null`
 
 ### Requirement: Create VM
-The method `create_vm` with params `organization_id`, `name`, `template`, `cpus`, `memory`, `disks` and `disk_size` SHALL add a VM with `title` equal to `name` and `ip` `null`, create its work directory, bind the shared store when the organization has `overlay.shared`, create its machine at the daemon, and send `vm_created`. For a `pet` organization it SHALL then mount the VM. It SHALL then start the machine.
+The method `create_vm` with params `organization_id`, `name`, `template`, `cpus`, `memory`, `disks` and `disk_size` SHALL add a VM with `title` equal to `name`, `ip` `null` and `template` equal to the `template` param, create its work directory, bind the shared store when the organization has `overlay.shared`, create its machine at the daemon, and send `vm_created`. For a `pet` organization it SHALL then mount the VM. It SHALL then start the machine.
 
 #### Scenario: Create a cattle VM
 - **GIVEN** organization 1 is `truenas` with `type` `cattle`, `template` `TrueNAS-*` and no VMs
 - **AND** the daemon lists `TrueNAS-25.10`, answers `create_vm` with its item and `start_vm` with `null`
 - **WHEN** a client calls `create_vm` with `{"organization_id": 1, "name": "suspicious-cartwright", "template": "TrueNAS-25.10", "cpus": 4, "memory": 6144, "disks": 6, "disk_size": 16}`
-- **THEN** the result is `{"id": 1, "organization_id": 1, "name": "suspicious-cartwright", "ip": null, "title": "suspicious-cartwright", "busy": false, "mounted": false, "running": true, "ip_pending": true, "provision": null}`
+- **THEN** the result is `{"id": 1, "organization_id": 1, "name": "suspicious-cartwright", "ip": null, "title": "suspicious-cartwright", "template": "TrueNAS-25.10", "busy": false, "mounted": false, "running": true, "ip_pending": true, "provision": null}`
 - **AND** the daemon received `create_vm` and then `start_vm` with `{"name": "truenas-suspicious-cartwright"}`
 - **AND** a later `list_vms` contains that item
 
@@ -202,8 +207,8 @@ The backend SHALL send the notification `vm_created` to every connected client w
 
 #### Scenario: Creation reaches other clients
 - **GIVEN** two clients are connected
-- **WHEN** one client creates the VM `suspicious-cartwright` in organization 1 and the daemon creates the machine
-- **THEN** both clients receive `{"jsonrpc": "2.0", "method": "vm_created", "params": {"id": 1, "organization_id": 1, "name": "suspicious-cartwright", "ip": null, "title": "suspicious-cartwright", "busy": false, "mounted": false, "running": false, "ip_pending": false, "provision": null}}`
+- **WHEN** one client creates the VM `suspicious-cartwright` with template `TrueNAS-25.10` in organization 1 and the daemon creates the machine
+- **THEN** both clients receive `{"jsonrpc": "2.0", "method": "vm_created", "params": {"id": 1, "organization_id": 1, "name": "suspicious-cartwright", "ip": null, "title": "suspicious-cartwright", "template": "TrueNAS-25.10", "busy": false, "mounted": false, "running": false, "ip_pending": false, "provision": null}}`
 
 #### Scenario: Start follows the creation
 - **GIVEN** two clients are connected and the daemon answers `start_vm` with `null`

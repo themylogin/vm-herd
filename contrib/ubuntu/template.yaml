@@ -1,0 +1,9 @@
+workdir: /root/work
+vm:
+  os_type: Debian_64
+  cpus: 4
+  memory: 6144
+  disks: 1
+  disk_size: 100
+  bridge_adapter: enp3s0.30
+  efi: false

@@ -15,6 +15,11 @@
         user: root
         key: "{{ lookup('ansible.builtin.file', control_codeg_ssh_pub_key) }}"
 
+    - name: Set the hostname
+      ansible.builtin.hostname:
+        name: "{{ hostname }}"
+      when: hostname is not none
+
     - name: Collect the mounts
       ansible.builtin.set_fact:
         nfs_mounts: >-

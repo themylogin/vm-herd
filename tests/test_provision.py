@@ -14,7 +14,7 @@ from vm_herd.organizations import LiveConfig
 DEBUG_LINE = (
     "Provisioning 172.30.0.13: 192.168.0.3:/srv/vm-herd/workdir/truenas/box on /root/work, "
     "192.168.0.3:/home/themylogin/Dev/.claude on /root/.claude, key /ssh/id_rsa.pub, "
-    "control key /ssh/control-codeg/id_rsa.pub, mounts []"
+    "control key /ssh/control-codeg/id_rsa.pub, hostname None, mounts []"
 )
 
 
@@ -40,7 +40,14 @@ def seed(database_path: str, ip: str, state: str | None = None, output: str = ""
     )
     with Session(create_engine(f"sqlite:///{database_path}")) as session:
         vm = Vm(
-            organization_id=1, name="box", ip=ip, title="box", order=0, workdir="/root/work", provision_output=output
+            organization_id=1,
+            name="box",
+            ip=ip,
+            title="box",
+            template="",
+            order=0,
+            workdir="/root/work",
+            provision_output=output,
         )
         vm.provision_state = state
         session.add(vm)
@@ -102,6 +109,36 @@ async def test_run_passes_the_mounts_of_the_organization(database_path: str, mon
     state, output = stored(database_path)
     assert state == "done"
     assert "mounts [192.168.0.3:/home/themylogin/Dev/.vm-herd/truenas/git on /root/.config/git readonly True]" in output
+
+
+@pytest.mark.anyio
+async def test_run_passes_the_vm_name_as_hostname_of_a_pet_vm(
+    database_path: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    add_organization(database_path, "personal", "Personal", 0, "pet", "Ubuntu-CLI", "/home/themylogin/Dev/%s")
+    with Session(create_engine(f"sqlite:///{database_path}")) as session:
+        session.add(
+            Vm(
+                organization_id=1,
+                name="developer",
+                ip="172.30.0.13",
+                title="developer",
+                template="",
+                order=0,
+                workdir="/root/work",
+                provision_output="",
+            )
+        )
+        session.commit()
+    context = context_for(database_path)
+    record_broadcasts(monkeypatch)
+
+    await provision.start(context, 1)
+    await context.provisions[1]
+
+    state, output = stored(database_path)
+    assert state == "done"
+    assert "hostname developer, mounts []" in output
 
 
 @pytest.mark.anyio

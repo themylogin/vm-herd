@@ -119,3 +119,35 @@ def test_mounts_start_empty_and_go_away_on_downgrade(tmp_path: str, monkeypatch:
     with engine.connect() as connection:
         columns = [row[1] for row in connection.execute(text("PRAGMA table_info(organization)"))]
         assert "mounts" not in columns
+
+
+def test_vm_template_starts_empty_and_goes_away_on_downgrade(tmp_path: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DATABASE_PATH", f"{tmp_path}/vm-herd.db")
+    config = Config()
+    config.set_main_option("script_location", "migrations")
+    command.upgrade(config, "9f745789fb3b")
+    engine = create_engine(f"sqlite:///{tmp_path}/vm-herd.db")
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                'INSERT INTO organization (id, name, title, "order", type, template, dst) '
+                "VALUES (1, 'truenas', 'TrueNAS', 0, 'cattle', '*', '/')"
+            )
+        )
+        connection.execute(
+            text(
+                'INSERT INTO vm (id, organization_id, name, title, "order", workdir, provision_output) '
+                "VALUES (1, 1, 'a', 'a', 0, '/root/work', '')"
+            )
+        )
+
+    command.upgrade(config, "head")
+
+    with engine.connect() as connection:
+        assert connection.execute(text("SELECT template FROM vm")).all() == [("",)]
+
+    command.downgrade(config, "9f745789fb3b")
+
+    with engine.connect() as connection:
+        columns = [row[1] for row in connection.execute(text("PRAGMA table_info(vm)"))]
+        assert "template" not in columns

@@ -132,6 +132,7 @@ def test_list_vms_returns_rows_in_order_with_busy_and_mounted_state(database_pat
                         "name": "192.168.0.254",
                         "ip": "192.168.0.254",
                         "title": "192.168.0.254",
+                        "template": "",
                         "busy": True,
                         "mounted": True,
                         "running": True,
@@ -144,6 +145,7 @@ def test_list_vms_returns_rows_in_order_with_busy_and_mounted_state(database_pat
                         "name": "192.168.0.198",
                         "ip": "192.168.0.198",
                         "title": "192.168.0.198",
+                        "template": "",
                         "busy": False,
                         "mounted": False,
                         "running": False,
@@ -153,6 +155,17 @@ def test_list_vms_returns_rows_in_order_with_busy_and_mounted_state(database_pat
                 ],
                 "id": 1,
             }
+
+
+def test_list_vms_returns_the_template_of_a_created_vm(database_path: str) -> None:
+    add_organization(database_path, *TRUENAS)
+    with client(database_path, {}, FakeVmHerdFs(), with_templates()) as test_client:
+        with test_client.websocket_connect("/rpc") as socket:
+            call(socket, "create_vm", {"organization_id": 1, "name": "suspicious-cartwright", **CREATE})
+            while "id" not in receive(socket):
+                pass
+            socket.send_json({"jsonrpc": "2.0", "method": "list_vms", "id": 2})
+            assert receive(socket)["result"][0]["template"] == "TrueNAS-25.10"
 
 
 def test_rename_stores_title_and_notifies_every_client(database_path: str) -> None:
@@ -170,6 +183,7 @@ def test_rename_stores_title_and_notifies_every_client(database_path: str) -> No
                     "name": "192.168.0.254",
                     "ip": "192.168.0.254",
                     "title": "build box",
+                    "template": "",
                     "busy": False,
                     "mounted": False,
                     "running": False,
@@ -229,6 +243,7 @@ def test_busy_change_reaches_every_client(database_path: str) -> None:
                     "name": "192.168.0.254",
                     "ip": "192.168.0.254",
                     "title": "192.168.0.254",
+                    "template": "",
                     "busy": True,
                     "mounted": False,
                     "running": True,
@@ -449,6 +464,7 @@ def test_create_cattle_vm_starts_it_notifies_every_client_and_sends_no_mount(dat
         "name": "suspicious-cartwright",
         "ip": None,
         "title": "suspicious-cartwright",
+        "template": "TrueNAS-25.10",
         "busy": False,
         "mounted": False,
         "running": False,
@@ -1093,7 +1109,16 @@ def test_provision_vm_without_ip_or_of_unknown_vm_fails(database_path: str) -> N
     add_organization(database_path, *TRUENAS)
     with Session(create_engine(f"sqlite:///{database_path}")) as session:
         session.add(
-            Vm(organization_id=1, name="box", ip=None, title="box", order=0, workdir="/root/work", provision_output="")
+            Vm(
+                organization_id=1,
+                name="box",
+                ip=None,
+                title="box",
+                template="",
+                order=0,
+                workdir="/root/work",
+                provision_output="",
+            )
         )
         session.commit()
     with client(database_path, {}, FakeVmHerdFs(), FakeVmHerdVm()) as test_client:

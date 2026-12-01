@@ -806,7 +806,8 @@ def test_menu_items_follow_the_order_with_icons(page: Page) -> None:
     tab = start_and_resolve(page, "order-box", "172.30.0.13")
     expect(provision_item(page)).to_have_text("Provisioned", timeout=20000)
 
-    expect(menu(page)).to_contain_text(re.compile(r"^172\.30\.0\.13 \(order-box\)"))
+    expect(menu(page)).to_contain_text(re.compile(r"^172\.30\.0\.13 \(order-box\)Four"))
+    expect(menu(page).locator('[data-slot="context-menu-label"]')).to_have_text(["172.30.0.13 (order-box)", "Four"])
     expect(menu_items(page)).to_have_text(["Mount", "Stop", "Provisioned", "Rename", "Delete"])
     for name in ["Mount", "Stop", "Rename", "Delete"]:
         expect(menu(page).get_by_role("menuitem", name=name).locator("svg")).to_have_count(1)
@@ -839,6 +840,26 @@ def test_pet_menu_shows_the_ip_without_the_name(page: Page) -> None:
 
     expect(menu(page)).to_contain_text(re.compile(r"^172\.30\.0\.13"))
     expect(menu(page)).not_to_contain_text("(")
+
+
+def test_cattle_menu_has_no_template_line_for_a_seeded_vm(page: Page) -> None:
+    open_page(page)
+
+    vm_tabs(page).first.click(button="right")
+
+    expect(menu(page).locator('[data-slot="context-menu-label"]')).to_have_text(["172.30.0.11 (172.30.0.11)"])
+
+
+def test_pet_menu_has_no_template_line(page: Page) -> None:
+    params = {"template": "Five", "cpus": 4, "memory": 6144, "disks": 6, "disk_size": 16}
+    rpc("create_vm", {"organization_id": 5, "name": "pet-box", **params})
+    open_page(page)
+    organization_tabs(page).nth(4).click()
+
+    vm_tabs(page).filter(has_text="pet-box").click(button="right")
+
+    expect(menu(page).locator('[data-slot="context-menu-label"]')).to_have_count(1)
+    expect(menu(page)).not_to_contain_text("Five")
 
 
 def test_cattle_menu_shows_the_name_after_a_missing_ip(page: Page) -> None:

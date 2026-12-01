@@ -62,6 +62,7 @@ def add_vms(database_path: str, organization_id: int, *ips: str) -> None:
                 name=ip,
                 ip=ip,
                 title=ip,
+                template="",
                 order=order,
                 workdir="/root/work",
                 provision_output="",
@@ -181,6 +182,51 @@ class FakeVmHerdVm(VmHerdVm):
         machine: MachineJson = {"name": name, "state": "poweroff"}
         self.machines.append(machine)
         return machine
+
+    async def create_vm_from_iso(
+        self,
+        name: str,
+        os_type: str,
+        cpus: int,
+        memory: int,
+        disks: int,
+        disk_size: int,
+        bridge_adapter: str,
+        efi: bool,
+        iso: str,
+    ) -> MachineJson:
+        self.calls.append(
+            (
+                "create_vm",
+                {
+                    "name": name,
+                    "template": None,
+                    "os_type": os_type,
+                    "cpus": cpus,
+                    "memory": memory,
+                    "disks": disks,
+                    "disk_size": disk_size,
+                    "bridge_adapter": bridge_adapter,
+                    "efi": efi,
+                    "iso": iso,
+                },
+            )
+        )
+        if self.create_error is not None:
+            raise self.create_error
+        machine: MachineJson = {"name": name, "state": "poweroff"}
+        self.machines.append(machine)
+        return machine
+
+    async def create_template(self, vm: str, name: str, template: object) -> None:
+        self.calls.append(("create_template", {"vm": vm, "name": name, "template": template}))
+        if self.error is not None:
+            raise self.error
+
+    async def eject_iso(self, name: str) -> None:
+        self.calls.append(("eject_iso", {"name": name}))
+        if self.error is not None:
+            raise self.error
 
     async def start_vm(self, name: str) -> None:
         self.calls.append(("start_vm", {"name": name}))

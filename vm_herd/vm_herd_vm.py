@@ -52,6 +52,41 @@ class VmHerdVm(JsonRpcClient):
         )
         return item
 
+    async def create_vm_from_iso(
+        self,
+        name: str,
+        os_type: str,
+        cpus: int,
+        memory: int,
+        disks: int,
+        disk_size: int,
+        bridge_adapter: str,
+        efi: bool,
+        iso: str,
+    ) -> MachineJson:
+        item: MachineJson = await self.call(
+            "create_vm",
+            {
+                "name": name,
+                "template": None,
+                "os_type": os_type,
+                "cpus": cpus,
+                "memory": memory,
+                "disks": disks,
+                "disk_size": disk_size,
+                "bridge_adapter": bridge_adapter,
+                "efi": efi,
+                "iso": iso,
+            },
+        )
+        return item
+
+    async def create_template(self, vm: str, name: str, template: object) -> None:
+        await self.call("create_template", {"vm": vm, "name": name, "template": template})
+
+    async def eject_iso(self, name: str) -> None:
+        await self.call("eject_iso", {"name": name})
+
     async def start_vm(self, name: str) -> None:
         await self.call("start_vm", {"name": name})
 

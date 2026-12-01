@@ -190,6 +190,7 @@ async def create_vm(
             name=name,
             ip=None,
             title=name,
+            template=template,
             order=order,
             workdir=templates[template].workdir,
             provision_output="",

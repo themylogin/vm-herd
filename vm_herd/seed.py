@@ -22,6 +22,7 @@ with Session(engine) as session:
                 name=ip,
                 ip=ip,
                 title=ip,
+                template="",
                 order=order,
                 workdir="/root/work",
                 provision_output="",

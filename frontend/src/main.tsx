@@ -46,6 +46,7 @@ type Vm = {
   name: string
   ip: string | null
   title: string
+  template: string
   busy: boolean
   mounted: boolean
   running: boolean
@@ -502,6 +503,7 @@ function App() {
                             {vm.ip ?? (vm.ip_pending ? "Waiting for IP" : "Unknown IP")}
                             {cattle && ` (${vm.name})`}
                           </ContextMenuLabel>
+                          {cattle && vm.template !== "" && <ContextMenuLabel>{vm.template}</ContextMenuLabel>}
                           {cattle && !vm.mounted && (
                             <ContextMenuItem onSelect={() => act("mount_vm", { id: vm.id })}>
                               <HardDrive />

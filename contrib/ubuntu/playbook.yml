@@ -1,8 +1,5 @@
 ---
-# First run (password auth; needs sshpass on the control node):
-#   ANSIBLE_HOST_KEY_CHECKING=False ansible-playbook -i 'HOST,' -u USER -k -K bootstrap-ubuntu-2604.yml
-# After the key is in place:
-#   ansible-playbook -i 'HOST,' -u root bootstrap-ubuntu-2604.yml
+# Runs as root inside `python -m vm_herd.contrib.create_ubuntu_template Ubuntu-CLI`, which passes ssh_public_key.
 # Collections: ansible.posix, community.general
  
 - name: Bootstrap Ubuntu 26.04
@@ -54,6 +51,27 @@
         state: present
         update_cache: true
       tags: [docker, nodejs, nfs]
+ 
+    # The netplan file drops the MAC match of the installer, so a clone with a new MAC
+    # still gets systemd-networkd-wait-online and its NFS mounts wait for DHCP.
+    - name: Configure netplan without a MAC match
+      ansible.builtin.copy:
+        dest: /etc/netplan/00-installer-config.yaml
+        mode: "0600"
+        content: |
+          network:
+            version: 2
+            ethernets:
+              {{ ansible_facts['default_ipv4']['interface'] }}:
+                dhcp4: true
+                dhcp6: true
+      register: netplan_config
+      tags: [netplan]
+ 
+    - name: Generate netplan units
+      ansible.builtin.command: netplan generate
+      when: netplan_config.changed
+      tags: [netplan]
  
     - name: Create /etc/apt/keyrings
       ansible.builtin.file:

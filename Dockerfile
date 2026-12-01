@@ -12,13 +12,15 @@ ENV UV_COMPILE_BYTECODE=1 \
     PLAYBOOK_PATH=/app/ansible/playbook.yml \
     SSH_KEY_PATH=/ssh/id_rsa \
     SSH_PUB_KEY_PATH=/ssh/id_rsa.pub \
-    CONTROL_CODEG_SSH_PUB_KEY_PATH=/ssh/control-codeg/id_rsa.pub
+    CONTROL_CODEG_SSH_PUB_KEY_PATH=/ssh/control-codeg/id_rsa.pub \
+    CACHE_PATH=/data/cache \
+    CONTRIB_PATH=/app/contrib
 WORKDIR /app
 COPY pyproject.toml uv.lock ./
 
 FROM base AS runtime
 RUN apt-get update \
- && apt-get install -y --no-install-recommends openssh-client git ca-certificates curl \
+ && apt-get install -y --no-install-recommends openssh-client git ca-certificates curl xorriso \
  && mkdir -p -m 755 /etc/apt/keyrings \
  && curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg \
       -o /etc/apt/keyrings/githubcli-archive-keyring.gpg \
@@ -36,7 +38,7 @@ COPY vm_herd vm_herd
 CMD ["python", "-m", "vm_herd"]
 
 FROM base AS dev
-RUN apt-get update && apt-get install -y --no-install-recommends git && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends git xorriso && rm -rf /var/lib/apt/lists/*
 RUN uv sync --locked
 
 FROM dev AS test

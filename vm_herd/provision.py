@@ -28,6 +28,9 @@ async def start(context: Context, vm_id: int) -> None:
 
 async def run(context: Context, vm: Vm, organization: Organization) -> None:
     ansible = context.ansible
+    hostname = None
+    if organization.type == "pet":
+        hostname = vm.name
     variables = {
         "host_ip": ansible.host_ip,
         "workdir_src": context.vm_dir(organization.name, vm.name),
@@ -36,6 +39,7 @@ async def run(context: Context, vm: Vm, organization: Organization) -> None:
         "ssh_pub_key": ansible.ssh_pub_key,
         "control_codeg_ssh_pub_key": ansible.control_codeg_ssh_pub_key,
         "mounts": json.loads(organization.mounts),
+        "hostname": hostname,
     }
     command = ["ansible-playbook", "-i", f"{vm.ip},", "-u", "root", "--private-key", ansible.ssh_key]
     command += ["-e", json.dumps(variables), ansible.playbook]
