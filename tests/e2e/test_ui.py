@@ -71,7 +71,7 @@ def reset() -> Iterator[None]:
     set_vm_daemon()
     rpc("refresh_vms", {})
     with connect("ws://frontend/rpc") as socket:
-        for id, ip in [(1, "172.30.0.11"), (2, "172.30.0.12"), (3, "172.30.0.13")]:
+        for id, ip in [(1, "172.30.0.11"), (2, "172.30.0.12")]:
             socket.send(json.dumps({"jsonrpc": "2.0", "method": "rename_vm", "params": {"id": id, "title": ip}}))
     rpc("reorder_organizations", {"ids": [1, 2, 3, 4, 5]})
     one = sorted(vm["id"] for vm in rpc("list_vms", {})["result"] if vm["organization_id"] == 1)
@@ -182,6 +182,16 @@ def test_double_click_renames_a_tab(page: Page) -> None:
     expect(vm_tabs(page)).to_have_text(["build box", "172.30.0.12"])
     page.reload()
     expect(vm_tabs(page)).to_have_text(["build box", "172.30.0.12"])
+
+
+def test_double_click_on_a_pet_tab_changes_nothing(page: Page) -> None:
+    open_page(page)
+    organization_tabs(page).nth(1).click()
+
+    vm_tabs(page).first.dblclick()
+
+    expect(page.get_by_role("textbox")).to_have_count(0)
+    expect(vm_tabs(page)).to_have_text(["172.30.0.13"])
 
 
 def test_rename_reaches_another_browser(page: Page, browser: Browser) -> None:
@@ -413,13 +423,14 @@ def test_mount_error_shows_the_error_dialog(page: Page) -> None:
     assert native == []
 
 
-def test_pet_vm_menu_has_no_mount_item(page: Page) -> None:
+def test_pet_vm_menu_has_no_mount_or_rename_item(page: Page) -> None:
     open_page(page)
     organization_tabs(page).nth(1).click()
 
     vm_tabs(page).first.click(button="right")
 
-    expect(page.get_by_role("menuitem", name="Rename")).to_be_visible()
+    expect(page.get_by_role("menuitem", name="Delete")).to_be_visible()
+    expect(page.get_by_role("menuitem", name="Rename")).to_have_count(0)
     expect(page.get_by_role("menuitem", name="Mount")).to_have_count(0)
 
 
@@ -795,7 +806,7 @@ def test_menu_items_follow_the_order_with_icons(page: Page) -> None:
     tab = start_and_resolve(page, "order-box", "172.30.0.13")
     expect(provision_item(page)).to_have_text("Provisioned", timeout=20000)
 
-    expect(menu(page)).to_contain_text(re.compile("^172.30.0.13"))
+    expect(menu(page)).to_contain_text(re.compile(r"^172\.30\.0\.13 \(order-box\)"))
     expect(menu_items(page)).to_have_text(["Mount", "Stop", "Provisioned", "Rename", "Delete"])
     for name in ["Mount", "Stop", "Rename", "Delete"]:
         expect(menu(page).get_by_role("menuitem", name=name).locator("svg")).to_have_count(1)
@@ -811,13 +822,42 @@ def test_menu_items_follow_the_order_with_icons(page: Page) -> None:
     expect(menu_items(page)).to_have_text(["Mount", "Start", "Rename", "Delete"])
 
 
-def test_pet_menu_has_stop_rename_and_delete(page: Page) -> None:
+def test_pet_menu_has_stop_and_delete(page: Page) -> None:
     open_page(page)
     organization_tabs(page).nth(1).click()
 
     vm_tabs(page).first.click(button="right")
 
-    expect(menu_items(page)).to_have_text(["Stop", "Rename", "Delete"])
+    expect(menu_items(page)).to_have_text(["Stop", "Delete"])
+
+
+def test_pet_menu_shows_the_ip_without_the_name(page: Page) -> None:
+    open_page(page)
+    organization_tabs(page).nth(1).click()
+
+    vm_tabs(page).first.click(button="right")
+
+    expect(menu(page)).to_contain_text(re.compile(r"^172\.30\.0\.13"))
+    expect(menu(page)).not_to_contain_text("(")
+
+
+def test_cattle_menu_shows_the_name_after_a_missing_ip(page: Page) -> None:
+    tab = resolve_current(page, "name-box")
+
+    tab.click(button="right")
+
+    expect(menu(page)).to_contain_text(re.compile(r"^Unknown IP \(name-box\)"))
+
+
+def test_renamed_cattle_menu_still_shows_the_name(page: Page) -> None:
+    open_page(page)
+    rename_first_tab(page, "build box")
+    page.keyboard.press("Enter")
+    expect(vm_tabs(page)).to_have_text(["build box", "172.30.0.12"])
+
+    vm_tabs(page).first.click(button="right")
+
+    expect(menu(page)).to_contain_text(re.compile(r"^172\.30\.0\.11 \(172\.30\.0\.11\)"))
 
 
 def test_menu_of_a_stopped_vm_has_icons(page: Page) -> None:

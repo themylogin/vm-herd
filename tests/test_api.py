@@ -194,6 +194,18 @@ def test_rename_of_unknown_vm_is_invalid_params(database_path: str) -> None:
             assert receive(socket)["error"]["code"] == -32602
 
 
+def test_rename_of_pet_vm_is_invalid_params(database_path: str) -> None:
+    add_organization(database_path, *PERSONAL)
+    add_vms(database_path, 1, "192.168.0.254")
+    with client(database_path, {}, FakeVmHerdFs(), FakeVmHerdVm()) as test_client:
+        with test_client.websocket_connect("/rpc") as renamer, test_client.websocket_connect("/rpc") as watcher:
+            call(renamer, "rename_vm", {"id": 1, "title": "build box"})
+            assert receive(renamer)["error"]["code"] == -32602
+            watcher.send_json({"jsonrpc": "2.0", "method": "list_vms", "id": 2})
+            listed = receive(watcher)
+            assert (listed["id"], listed["result"][0]["title"]) == (2, "192.168.0.254")
+
+
 def test_unknown_method(database_path: str) -> None:
     with client(database_path, {}, FakeVmHerdFs(), FakeVmHerdVm()) as test_client:
         with test_client.websocket_connect("/rpc") as socket:

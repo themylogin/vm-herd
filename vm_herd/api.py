@@ -126,6 +126,9 @@ async def rename_vm(context: Context, id: int, title: str) -> Result:
         vm = await session.get(Vm, id)
         if vm is None:
             return InvalidParams(f"No VM with id {id}")
+        organization = await session.get_one(Organization, vm.organization_id)
+        if organization.type == "pet":
+            return InvalidParams(f"VM {vm.name!r} is a pet; its title is its name")
         vm.title = title
         await session.commit()
     await broadcast(context, "vm_updated", vm_json(context, vm))

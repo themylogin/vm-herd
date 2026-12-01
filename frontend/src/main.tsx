@@ -483,7 +483,7 @@ function App() {
                             aria-selected={String(vm.id) === current}
                             onPointerDown={() => (dragged.current = false)}
                             onClick={() => clickUnlessDragged(() => selectVm(String(vm.id)))}
-                            onDoubleClick={() => setRenaming(vm.id)}
+                            onDoubleClick={() => cattle && setRenaming(vm.id)}
                             className={`${tab} text-neutral-600 aria-[selected=false]:hover:bg-[#a8c7fa] aria-[selected=false]:hover:text-foreground data-[state=open]:bg-[#a8c7fa] aria-selected:bg-[#f5f5f5] aria-selected:text-foreground`}
                           >
                             <Indicator
@@ -500,6 +500,7 @@ function App() {
                           <ContextMenuLabel className="flex items-center gap-2">
                             {vm.ip_pending && <LoaderCircle aria-label="Resolving" className="size-4 animate-spin" />}
                             {vm.ip ?? (vm.ip_pending ? "Waiting for IP" : "Unknown IP")}
+                            {cattle && ` (${vm.name})`}
                           </ContextMenuLabel>
                           {cattle && !vm.mounted && (
                             <ContextMenuItem onSelect={() => act("mount_vm", { id: vm.id })}>
@@ -530,10 +531,12 @@ function App() {
                               {provisionLabel(vm.provision)}
                             </ContextMenuItem>
                           )}
-                          <ContextMenuItem onSelect={() => setRenaming(vm.id)}>
-                            <Pencil />
-                            Rename
-                          </ContextMenuItem>
+                          {cattle && (
+                            <ContextMenuItem onSelect={() => setRenaming(vm.id)}>
+                              <Pencil />
+                              Rename
+                            </ContextMenuItem>
+                          )}
                           <ContextMenuItem variant="destructive" onSelect={() => setDeleting(vm)}>
                             <Trash2 />
                             Delete

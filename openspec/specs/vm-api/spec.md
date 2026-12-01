@@ -38,7 +38,7 @@ The method `list_vms` SHALL return every row of the `vm` table, ordered by `orde
 - **THEN** the item of VM 1 has `"provision": "done"`
 
 ### Requirement: Rename VM
-The method `rename_vm` with params `id` and `title` SHALL store `title` in the `title` column of that VM.
+The method `rename_vm` with params `id` and `title` SHALL store `title` in the `title` column of that VM when the VM belongs to a `cattle` organization. For a VM of a `pet` organization it SHALL answer with error code `-32602` and change nothing.
 
 #### Scenario: Rename
 - **WHEN** a client calls `rename_vm` with `{"id": 1, "title": "build box"}`
@@ -48,6 +48,13 @@ The method `rename_vm` with params `id` and `title` SHALL store `title` in the `
 #### Scenario: Unknown VM
 - **WHEN** a client calls `rename_vm` with an `id` that is not in the table
 - **THEN** the backend answers with error code `-32602`
+
+#### Scenario: Pet VM
+- **GIVEN** VM 1 belongs to a `pet` organization and has `"title": "192.168.0.254"`
+- **WHEN** a client calls `rename_vm` with `{"id": 1, "title": "build box"}`
+- **THEN** the backend answers with error code `-32602`
+- **AND** no client receives `vm_updated`
+- **AND** a later `list_vms` returns `"title": "192.168.0.254"` for VM 1
 
 ### Requirement: VM change notification
 The backend SHALL send the notification `vm_updated` to every connected client when the title, the busy state, the mounted state, the running state, the `ip`, the `ip_pending` state or the `provision` state of a VM changes. Its params SHALL be the VM in the `list_vms` item shape.

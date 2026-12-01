@@ -67,7 +67,7 @@ Left of the tab label, the page SHALL show a spinner when a running VM that is n
 - **THEN** the tab shows a green checkmark
 
 ### Requirement: Rename by right-click
-A right-click on a tab SHALL open a context menu with the item "Rename". Choosing "Rename" SHALL replace the label with a text field that holds the title. Enter or a focus loss SHALL save the text through `rename_vm`.
+A right-click on a tab of a `cattle` organization SHALL open a context menu with the item "Rename". Choosing "Rename" SHALL replace the label with a text field that holds the title. Enter or a focus loss SHALL save the text through `rename_vm`. The context menu of a tab of a `pet` organization SHALL have no "Rename" item.
 
 #### Scenario: Rename
 - **WHEN** the user right-clicks a tab, chooses "Rename", types `build box` and presses Enter
@@ -78,6 +78,11 @@ A right-click on a tab SHALL open a context menu with the item "Rename". Choosin
 - **GIVEN** the page is open in two browsers
 - **WHEN** the user renames a tab in one browser
 - **THEN** the other browser shows the new label without a reload
+
+#### Scenario: Pet tab has no Rename
+- **GIVEN** `Two` is `pet`
+- **WHEN** the user right-clicks a VM tab of `Two`
+- **THEN** the menu has no "Rename"
 
 ### Requirement: Codeg secret stays on the server
 The page SHALL not contain or request the codeg secret. All codeg API calls SHALL go through the backend.
@@ -190,7 +195,7 @@ A right-click on a VM tab of a `cattle` organization SHALL open a context menu w
 #### Scenario: Pet menu
 - **GIVEN** `Two` is `pet`
 - **WHEN** the user right-clicks a VM tab of `Two`
-- **THEN** the menu has "Rename" and no "Mount"
+- **THEN** the menu has no "Rename" and no "Mount"
 
 #### Scenario: Mounted VM menu
 - **GIVEN** the tab `172.30.0.11` shows the storage icon
@@ -595,12 +600,18 @@ Left of the tab label, a running VM with `ip_pending` `true` or `provision` `"ru
 - **THEN** the tab shows a green checkmark
 
 ### Requirement: Rename by double-click
-A double-click on a VM tab SHALL replace the label with the same text field as "Rename" in the context menu.
+A double-click on a VM tab of a `cattle` organization SHALL replace the label with the same text field as "Rename" in the context menu. A double-click on a VM tab of a `pet` organization SHALL change nothing.
 
 #### Scenario: Double-click
 - **WHEN** the user double-clicks a tab, types `build box` and presses Enter
 - **THEN** the tab label is `build box`
 - **AND** after a page reload the label is still `build box`
+
+#### Scenario: Double-click on a pet tab
+- **GIVEN** `Two` is `pet`
+- **WHEN** the user double-clicks a VM tab of `Two`
+- **THEN** the page shows no text field
+- **AND** the tab label stays as it is
 
 ### Requirement: Menu order
 After the IP line, the items of the context menu SHALL follow this order: "Mount" or "Mounted", "Start" or "Stop", the provision item, "Rename", "Delete". An item that the VM does not have SHALL leave no gap.
@@ -613,7 +624,7 @@ After the IP line, the items of the context menu SHALL follow this order: "Mount
 #### Scenario: Pet VM
 - **GIVEN** the pet VM `172.30.0.13` runs and has `provision` `null`
 - **WHEN** the user right-clicks its tab
-- **THEN** the menu items are `Stop`, `Rename`, `Delete`
+- **THEN** the menu items are `Stop`, `Delete`
 
 ### Requirement: Menu icons
 Every item of the context menu SHALL show an icon left of its text. The provision item SHALL keep its state icon.
@@ -770,3 +781,26 @@ When the page receives `codeg_reachable` for a VM, it SHALL reload the iframe of
 - **WHEN** the codeg of `boot-box` becomes unreachable and then reachable again
 - **THEN** the page loads no iframe
 - **AND** a later click on the tab loads its iframe once
+
+### Requirement: Machine name in the IP line
+In the context menu of a VM tab of a `cattle` organization, the IP line SHALL end with the VM `name` in parentheses after the IP text. A VM tab of a `pet` organization SHALL show the IP text alone.
+
+#### Scenario: Cattle VM with an IP
+- **GIVEN** the cattle VM `order-box` has `ip` `172.30.0.13` and `ip_pending` `false`
+- **WHEN** the user right-clicks its tab
+- **THEN** the menu starts with `172.30.0.13 (order-box)`
+
+#### Scenario: Cattle VM without an IP
+- **GIVEN** the stopped cattle VM `ip-box` has `ip` `null`
+- **WHEN** the user right-clicks its tab
+- **THEN** the menu starts with `Unknown IP (ip-box)`
+
+#### Scenario: Renamed cattle VM
+- **GIVEN** the cattle VM `order-box` has `ip` `172.30.0.13` and the user renamed its tab to `build box`
+- **WHEN** the user right-clicks the tab `build box`
+- **THEN** the menu starts with `172.30.0.13 (order-box)`
+
+#### Scenario: Pet VM
+- **GIVEN** `Two` is `pet` and its VM `172.30.0.13` has `ip` `172.30.0.13`
+- **WHEN** the user right-clicks its tab
+- **THEN** the menu starts with `172.30.0.13` and no parentheses
