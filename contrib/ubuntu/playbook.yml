@@ -1,0 +1,171 @@
+---
+# First run (password auth; needs sshpass on the control node):
+#   ANSIBLE_HOST_KEY_CHECKING=False ansible-playbook -i 'HOST,' -u USER -k -K bootstrap-ubuntu-2604.yml
+# After the key is in place:
+#   ansible-playbook -i 'HOST,' -u root bootstrap-ubuntu-2604.yml
+# Collections: ansible.posix, community.general
+ 
+- name: Bootstrap Ubuntu 26.04
+  hosts: all
+  become: true
+ 
+  vars:
+    ssh_public_key_file: "{{ lookup('ansible.builtin.env', 'HOME') }}/.ssh/id_rsa.pub"
+    ssh_public_key: "{{ lookup('ansible.builtin.file', ssh_public_key_file) }}"
+    node_major: 26
+    openspec_package: "@fission-ai/openspec"
+    docker_packages:
+      - docker-ce
+      - docker-ce-cli
+      - containerd.io
+      - docker-buildx-plugin
+      - docker-compose-plugin
+    docker_conflicting_packages:
+      - docker.io
+      - docker-compose
+      - docker-compose-v2
+      - docker-doc
+      - docker-buildx
+      - podman-docker
+      - containerd
+      - runc
+ 
+  pre_tasks:
+    - name: Verify target is Ubuntu
+      ansible.builtin.assert:
+        that:
+          - ansible_facts['distribution'] == 'Ubuntu'
+      tags: [always]
+ 
+  tasks:
+    - name: Add public key to root's authorized_keys
+      ansible.posix.authorized_key:
+        user: root
+        key: "{{ ssh_public_key }}"
+        state: present
+      tags: [ssh]
+ 
+    - name: Install base packages
+      ansible.builtin.apt:
+        name:
+          - ca-certificates
+          - curl
+          - nfs-common
+        state: present
+        update_cache: true
+      tags: [docker, nodejs, nfs]
+ 
+    - name: Create /etc/apt/keyrings
+      ansible.builtin.file:
+        path: /etc/apt/keyrings
+        state: directory
+        mode: "0755"
+      tags: [docker, nodejs]
+ 
+    - name: Remove conflicting Docker packages
+      ansible.builtin.apt:
+        name: "{{ docker_conflicting_packages }}"
+        state: absent
+      tags: [docker]
+ 
+    - name: Download Docker GPG key
+      ansible.builtin.get_url:
+        url: https://download.docker.com/linux/ubuntu/gpg
+        dest: /etc/apt/keyrings/docker.asc
+        mode: "0644"
+      tags: [docker]
+ 
+    - name: Detect dpkg architecture
+      ansible.builtin.command: dpkg --print-architecture
+      register: dpkg_arch
+      changed_when: false
+      check_mode: false
+      tags: [docker]
+ 
+    - name: Add Docker apt repository
+      ansible.builtin.copy:
+        dest: /etc/apt/sources.list.d/docker.sources
+        mode: "0644"
+        content: |
+          Types: deb
+          URIs: https://download.docker.com/linux/ubuntu
+          Suites: {{ ansible_facts['distribution_release'] }}
+          Components: stable
+          Architectures: {{ dpkg_arch.stdout }}
+          Signed-By: /etc/apt/keyrings/docker.asc
+      tags: [docker]
+ 
+    - name: Install Docker
+      ansible.builtin.apt:
+        name: "{{ docker_packages }}"
+        state: present
+        update_cache: true
+      tags: [docker]
+ 
+    - name: Enable and start Docker
+      ansible.builtin.service:
+        name: docker
+        enabled: true
+        state: started
+      tags: [docker]
+ 
+    - name: Download NodeSource GPG key
+      ansible.builtin.get_url:
+        url: https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key
+        dest: /etc/apt/keyrings/nodesource.asc
+        mode: "0644"
+      tags: [nodejs]
+ 
+    - name: Add NodeSource apt repository
+      ansible.builtin.copy:
+        dest: /etc/apt/sources.list.d/nodesource.sources
+        mode: "0644"
+        content: |
+          Types: deb
+          URIs: https://deb.nodesource.com/node_{{ node_major }}.x
+          Suites: nodistro
+          Components: main
+          Signed-By: /etc/apt/keyrings/nodesource.asc
+      tags: [nodejs]
+ 
+    - name: Pin nodejs to NodeSource
+      ansible.builtin.copy:
+        dest: /etc/apt/preferences.d/nodesource
+        mode: "0644"
+        content: |
+          Package: nodejs
+          Pin: origin deb.nodesource.com
+          Pin-Priority: 600
+      tags: [nodejs]
+ 
+    - name: Install Node.js
+      ansible.builtin.apt:
+        name: nodejs
+        state: present
+        update_cache: true
+      tags: [nodejs]
+ 
+    - name: Install OpenSpec
+      community.general.npm:
+        name: "{{ openspec_package }}"
+        global: true
+        state: present
+      tags: [openspec]
+ 
+    - name: Collect installed versions
+      ansible.builtin.command: "{{ item }}"
+      loop:
+        - docker --version
+        - docker compose version
+        - node --version
+        - npm --version
+        - openspec --version
+        - mount.nfs -V
+      register: versions
+      changed_when: false
+      tags: [always]
+ 
+    - name: Show installed versions
+      ansible.builtin.debug:
+        msg: "{{ versions.results | map(attribute='stdout') | list }}"
+      tags: [always]
