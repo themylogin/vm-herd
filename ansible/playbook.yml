@@ -15,32 +15,70 @@
         user: root
         key: "{{ lookup('ansible.builtin.file', control_codeg_ssh_pub_key) }}"
 
-    - name: Mount the work directory
-      ansible.posix.mount:
-        path: "{{ workdir }}"
-        src: "{{ host_ip }}:{{ workdir_src }}"
-        fstype: nfs
-        opts: vers=3,local_lock=all,_netdev,nofail,x-systemd.automount
-        state: mounted
+    - name: Collect the mounts
+      ansible.builtin.set_fact:
+        nfs_mounts: >-
+          {{ [{'src': workdir_src, 'dst': workdir, 'readonly': false},
+              {'src': claude_dir, 'dst': '/root/.claude', 'readonly': false}] + mounts }}
 
-    - name: Mount the claude directory
-      ansible.posix.mount:
-        path: /root/.claude
-        src: "{{ host_ip }}:{{ claude_dir }}"
-        fstype: nfs
-        opts: vers=3,local_lock=all,_netdev,nofail,x-systemd.automount
-        state: mounted
+    # Quirk for the TrueNAS middleware: it brings up the network on boot, reads
+    # the work directory before that, and deadlocks with an automount. It also
+    # regenerates /etc/fstab when it starts. So with it, the mounts are plain
+    # systemd mount units after middlewared, and codeg-server only orders after
+    # the work directory mount.
+    - name: Check for the TrueNAS middleware
+      ansible.builtin.stat:
+        path: /usr/lib/systemd/system/middlewared.service
+      register: middlewared_service
 
-    - name: Mount the organization directories
+    - name: Choose mount units over fstab
+      ansible.builtin.set_fact:
+        use_mount_units: "{{ middlewared_service.stat.exists }}"
+
+    - name: Mount through fstab
       ansible.posix.mount:
         path: "{{ item.dst }}"
         src: "{{ host_ip }}:{{ item.src }}"
         fstype: nfs
         opts: "vers=3,local_lock=all,_netdev,nofail,x-systemd.automount{{ ',ro' if item.readonly else '' }}"
         state: mounted
-      loop: "{{ mounts }}"
+      loop: "{{ nfs_mounts }}"
       loop_control:
         label: "{{ item.dst }}"
+      when: not use_mount_units
+
+    - name: Name the mount units
+      ansible.builtin.command:
+        argv: ["systemd-escape", "-p", "{{ item.dst }}"]
+      loop: "{{ nfs_mounts }}"
+      loop_control:
+        label: "{{ item.dst }}"
+      register: mount_units
+      changed_when: false
+      when: use_mount_units
+
+    - name: Write the mount units
+      ansible.builtin.template:
+        src: nfs.mount.j2
+        dest: "/etc/systemd/system/{{ item.stdout }}.mount"
+        mode: "0644"
+      loop: "{{ mount_units.results }}"
+      loop_control:
+        label: "{{ item.item.dst }}"
+      vars:
+        mount: "{{ item.item }}"
+      when: use_mount_units
+
+    - name: Enable and start the mount units
+      ansible.builtin.systemd_service:
+        name: "{{ item.stdout }}.mount"
+        enabled: true
+        state: started
+        daemon_reload: true
+      loop: "{{ mount_units.results }}"
+      loop_control:
+        label: "{{ item.item.dst }}"
+      when: use_mount_units
 
     - name: Unpack codeg
       ansible.builtin.unarchive:

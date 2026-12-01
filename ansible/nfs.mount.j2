@@ -1,0 +1,11 @@
+[Unit]
+After=middlewared.service
+
+[Mount]
+What={{ host_ip }}:{{ mount.src }}
+Where={{ mount.dst }}
+Type=nfs
+Options=vers=3,local_lock=all{{ ',ro' if mount.readonly else '' }}
+
+[Install]
+WantedBy=remote-fs.target

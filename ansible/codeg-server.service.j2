@@ -1,7 +1,12 @@
 [Unit]
 Description=codeg server
+{% if use_mount_units %}
+After=network.target {{ mount_units.results[0].stdout }}.mount
+RequiresMountsFor=/root/.claude
+{% else %}
 After=network.target
 RequiresMountsFor={{ workdir }} /root/.claude
+{% endif %}
 StartLimitIntervalSec=0
 
 [Service]
