@@ -1,3 +1,5 @@
+import asyncio
+
 import httpx2
 import pytest
 from sqlalchemy import create_engine, select
@@ -185,3 +187,30 @@ async def test_provisioned_vm_gets_no_run_when_its_address_arrives(
 
     assert stored_ip(database_path) == "192.168.0.42"
     assert started == []
+
+
+@pytest.mark.anyio
+async def test_run_survives_an_unexpected_error(
+    database_path: str, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    context = context_for(database_path, FakeVmHerdVm())
+    resolutions = 0
+    second_resolution = asyncio.Event()
+
+    async def resolve_once(context: Context) -> None:
+        nonlocal resolutions
+        resolutions += 1
+        if resolutions == 1:
+            raise RuntimeError("boom")
+        second_resolution.set()
+
+    real_sleep = asyncio.sleep
+    monkeypatch.setattr(ips, "resolve_once", resolve_once)
+    monkeypatch.setattr(asyncio, "sleep", lambda seconds: real_sleep(0))
+
+    runner = asyncio.create_task(ips.run(context))
+    await asyncio.wait_for(second_resolution.wait(), 5)
+    runner.cancel()
+
+    assert caplog.messages == ["ip resolution failed"]
+    assert caplog.records[0].exc_info is not None

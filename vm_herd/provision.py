@@ -1,6 +1,7 @@
 import asyncio
 from asyncio.subprocess import PIPE, STDOUT
 import json
+import logging
 import os
 from typing import TypedDict
 
@@ -8,6 +9,8 @@ from sqlalchemy import select, update
 
 from vm_herd.context import Context, broadcast, vm_json
 from vm_herd.models import Organization, Vm
+
+logger = logging.getLogger(__name__)
 
 
 class ProvisionOutputJson(TypedDict):
@@ -64,6 +67,9 @@ async def run(context: Context, vm: Vm, organization: Organization) -> None:
             await finish(context, vm, "done")
         else:
             await finish(context, vm, "failed")
+    except Exception:
+        logger.exception("provision of %s failed", vm.name)
+        await finish(context, vm, "failed")
     finally:
         context.provisions.pop(vm.id, None)
 

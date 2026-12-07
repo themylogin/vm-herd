@@ -204,3 +204,25 @@ async def test_finished_run_is_left_alone_on_start(database_path: str) -> None:
     await provision.fail_interrupted(context)
 
     assert stored(database_path) == ("done", "PLAY RECAP\n")
+
+
+@pytest.mark.anyio
+async def test_unexpected_error_stores_failed_and_logs_it(
+    database_path: str, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    seed(database_path, "172.30.0.13")
+    context = context_for(database_path)
+    record_broadcasts(monkeypatch)
+
+    async def append(context: Context, vm: Vm, text: str) -> None:
+        raise RuntimeError("database is locked")
+
+    monkeypatch.setattr(provision, "append", append)
+
+    await provision.start(context, 1)
+    await context.provisions[1]
+
+    assert stored(database_path) == ("failed", "")
+    assert context.provisions == {}
+    assert caplog.messages == ["provision of box failed"]
+    assert "RuntimeError: database is locked" in caplog.text

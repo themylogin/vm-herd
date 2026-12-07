@@ -58,5 +58,8 @@ async def poll_once(context: Context, fetch_statuses: FetchStatuses) -> None:
 
 async def run(context: Context, fetch_statuses: FetchStatuses) -> None:
     while True:
-        await poll_once(context, fetch_statuses)
+        try:
+            await poll_once(context, fetch_statuses)
+        except Exception:
+            logger.exception("codeg poll failed")
         await asyncio.sleep(2)

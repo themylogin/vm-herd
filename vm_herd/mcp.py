@@ -23,7 +23,7 @@ from pydantic import ValidationError
 from sqlalchemy import select
 
 from vm_herd import api
-from vm_herd.codeg import Codeg, Conversation, ConversationStatus
+from vm_herd.codeg import Codeg, Conversation, ConversationStatus, TabSaveRefused
 from vm_herd.context import Context, VmJson
 from vm_herd.models import Organization, Vm
 from vm_herd.organizations import Config
@@ -184,6 +184,8 @@ def codeg_errors() -> Iterator[None]:
         raise ToolError(f"codeg on {error.request.url.host}: {error.response.text}") from error
     except httpx2.HTTPError as error:
         raise ToolError(f"codeg: {error!r}") from error
+    except TabSaveRefused as error:
+        raise ToolError(str(error)) from error
 
 
 def create_mcp(

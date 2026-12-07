@@ -36,5 +36,8 @@ async def resolve_once(context: Context) -> None:
 
 async def run(context: Context) -> None:
     while True:
-        await resolve_once(context)
+        try:
+            await resolve_once(context)
+        except Exception:
+            logger.exception("ip resolution failed")
         await asyncio.sleep(5)

@@ -1,3 +1,4 @@
+import asyncio
 from collections.abc import Mapping
 
 import httpx2
@@ -367,3 +368,33 @@ async def test_start_after_a_stop_notifies_again(database_path: str, monkeypatch
     await activity.poll_once(context, fetch_statuses)
 
     assert [method for method, _ in sent] == ["vm_updated", "codeg_reachable"]
+
+
+@pytest.mark.anyio
+async def test_run_survives_an_unexpected_error(
+    database_path: str, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    context = context_for(database_path)
+    polls = 0
+    second_poll = asyncio.Event()
+
+    async def poll_once(context: Context, fetch_statuses: activity.FetchStatuses) -> None:
+        nonlocal polls
+        polls += 1
+        if polls == 1:
+            raise RuntimeError("boom")
+        second_poll.set()
+
+    real_sleep = asyncio.sleep
+    monkeypatch.setattr(activity, "poll_once", poll_once)
+    monkeypatch.setattr(asyncio, "sleep", lambda seconds: real_sleep(0))
+
+    async def fetch_statuses(ip: str) -> list[ConversationStatus]:
+        return []
+
+    runner = asyncio.create_task(activity.run(context, fetch_statuses))
+    await asyncio.wait_for(second_poll.wait(), 5)
+    runner.cancel()
+
+    assert caplog.messages == ["codeg poll failed"]
+    assert caplog.records[0].exc_info is not None

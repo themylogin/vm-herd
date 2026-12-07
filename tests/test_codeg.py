@@ -4,7 +4,7 @@ from pathlib import Path
 import httpx2
 import pytest
 
-from vm_herd.codeg import Codeg, SessionSnapshot, TurnAt
+from vm_herd.codeg import Codeg, SessionSnapshot, TabSaveRefused, TurnAt
 
 RECORDED = Path(__file__).parent / "codeg_0_42_0"
 
@@ -278,3 +278,21 @@ async def test_turn_count_asks_for_an_empty_page() -> None:
         assert await Codeg("192.168.0.254", "secret", http).turn_count(9, 2) == 35
 
     assert json.loads(requests[0].content) == {"conversationId": 9, "folderId": 2, "beforeIndex": 0, "limit": 1}
+
+
+@pytest.mark.anyio
+async def test_open_tab_gives_up_after_five_refused_saves() -> None:
+    saves = 0
+
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        nonlocal saves
+        if request.url.path == "/api/list_opened_tabs":
+            return httpx2.Response(200, json={"items": [], "version": 88})
+        saves += 1
+        return httpx2.Response(200, json={"accepted": False, "version": 88, "tabs": []})
+
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(handle)) as http:
+        with pytest.raises(TabSaveRefused, match="codeg on 192.168.0.254 refused the tab save 5 times"):
+            await Codeg("192.168.0.254", "secret", http).open_tab(1, 10)
+
+    assert saves == 5

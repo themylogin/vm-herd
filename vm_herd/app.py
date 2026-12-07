@@ -11,7 +11,7 @@ from starlette.datastructures import Headers
 from starlette.responses import PlainTextResponse
 from starlette.routing import Mount, WebSocketRoute
 from starlette.types import Receive, Scope, Send
-from starlette.websockets import WebSocket
+from starlette.websockets import WebSocket, WebSocketDisconnect, WebSocketDisconnected
 
 from vm_herd import activity, api, ips, machines, mounts, provision
 from vm_herd.codeg import Codeg
@@ -96,7 +96,10 @@ def create_app(
                     context=context,
                 )
                 if response:
-                    await websocket.send_text(response)
+                    try:
+                        await websocket.send_text(response)
+                    except (WebSocketDisconnect, WebSocketDisconnected):
+                        break
         finally:
             context.sockets.discard(websocket)
 

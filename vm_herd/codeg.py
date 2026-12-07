@@ -6,6 +6,10 @@ import httpx2
 ConversationStatus = Literal["in_progress", "pending_review", "completed", "cancelled"]
 
 
+class TabSaveRefused(Exception):
+    pass
+
+
 class OpenedTab(TypedDict):
     id: int
     folder_id: int
@@ -108,7 +112,7 @@ class Codeg:
         return [conversation["status"] for conversation in await self.open_tab_conversations()]
 
     async def open_tab(self, folder_id: int, conversation_id: int) -> None:
-        while True:
+        for _ in range(5):
             tabs: OpenedTabsSnapshot = await self.call("list_opened_tabs", {})
             # codeg gives every saved tab a new id, so a new tab can carry any id.
             tab: OpenedTab = {
@@ -127,6 +131,7 @@ class Codeg:
             )
             if saved["accepted"]:
                 return
+        raise TabSaveRefused(f"codeg on {self.ip} refused the tab save 5 times")
 
     async def list_conversations(self) -> list[Conversation]:
         conversations: list[Conversation] = await self.call("list_all_conversations", {})
