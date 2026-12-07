@@ -6,7 +6,7 @@ from typing import TypedDict
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
-from starlette.websockets import WebSocket
+from starlette.websockets import WebSocket, WebSocketDisconnect, WebSocketDisconnected
 
 from vm_herd.models import Organization, Vm
 from vm_herd.organizations import LiveConfig
@@ -105,4 +105,7 @@ async def apply_states(context: Context, items: list[MachineJson]) -> list[Vm]:
 async def broadcast(context: Context, method: str, params: Mapping[str, object]) -> None:
     message = json.dumps({"jsonrpc": "2.0", "method": method, "params": params})
     for socket in list(context.sockets):
-        await socket.send_text(message)
+        try:
+            await socket.send_text(message)
+        except (WebSocketDisconnect, WebSocketDisconnected):
+            context.sockets.discard(socket)

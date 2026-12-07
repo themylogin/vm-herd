@@ -76,6 +76,7 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 ADD contrib/codeg/codeg.tar /
 ADD contrib/claude-agent-acp/claude-agent-acp.tar /
+RUN npm install -g mcp-remote
 RUN mkdir -p /etc/claude-code \
     && echo '{"permissions": {"defaultMode": "bypassPermissions"}}' > /etc/claude-code/managed-settings.json \
     && chmod 0644 /etc/claude-code/managed-settings.json

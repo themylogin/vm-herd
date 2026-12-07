@@ -13,12 +13,12 @@ from sqlalchemy import create_engine, update
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.orm import Session
 from starlette.testclient import TestClient
-from starlette.websockets import WebSocket
+from starlette.websockets import WebSocket, WebSocketDisconnected
 
 from tests.conftest import ANSIBLE, FakeVmHerdFs, FakeVmHerdVm, add_organization, add_vms
 from vm_herd.app import create_app
 from vm_herd.codeg import Codeg, Conversation, ConversationStatus, SessionSnapshot, Turn, TurnAt
-from vm_herd.context import Context
+from vm_herd.context import Context, broadcast
 from vm_herd.mcp import create_mcp
 from vm_herd.models import Vm
 from vm_herd.organizations import LiveConfig
@@ -114,6 +114,11 @@ class RecordingSocket:
 
     async def send_text(self, text: str) -> None:
         self.messages.append(json.loads(text))
+
+
+class ClosedSocket:
+    async def send_text(self, text: str) -> None:
+        raise WebSocketDisconnected('Cannot call "send" once a close message has been sent.')
 
 
 @pytest.fixture
@@ -215,6 +220,18 @@ async def test_list_vms(context: Context) -> None:
     }
     assert every.structured_content is not None
     assert [vm["id"] for vm in every.structured_content["vms"]] == [1, 2]
+
+
+@pytest.mark.anyio
+async def test_broadcast_drops_a_closed_socket_and_reaches_the_others(context: Context) -> None:
+    closed = cast(WebSocket, ClosedSocket())
+    open_socket = RecordingSocket()
+    context.sockets.update({closed, cast(WebSocket, open_socket)})
+
+    await broadcast(context, "vm_updated", {"id": 1})
+
+    assert context.sockets == {cast(WebSocket, open_socket)}
+    assert open_socket.messages == [{"jsonrpc": "2.0", "method": "vm_updated", "params": {"id": 1}}]
 
 
 @pytest.mark.anyio
