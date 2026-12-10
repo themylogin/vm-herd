@@ -73,6 +73,8 @@ RUN apt-get update \
       axel \
       procps \
       psmisc \
+      rsync \
+      unzip \
  && rm -rf /var/lib/apt/lists/*
 ADD contrib/codeg/codeg.tar /
 ADD contrib/claude-agent-acp/claude-agent-acp.tar /

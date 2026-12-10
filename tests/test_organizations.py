@@ -43,6 +43,7 @@ def test_example_file_loads(tmp_path: Path) -> None:
         "dst": "/home/themylogin/Dev/%s",
         "mounts": [],
         "overlay": None,
+        "claude_env": {},
     }
 
 
@@ -199,6 +200,41 @@ def test_mounts_load_for_cattle_and_pet(tmp_path: Path) -> None:
 def test_invalid_mounts_are_rejected(tmp_path: Path, mounts: str, message: str) -> None:
     text = EXAMPLE.replace(
         "    dst: /home/themylogin/Dev/truenas\n", "    dst: /home/themylogin/Dev/truenas\n    mounts:\n" + mounts
+    )
+
+    with pytest.raises(ValidationError, match=message):
+        load_config(write(tmp_path, text))
+
+
+def test_claude_env_loads(tmp_path: Path) -> None:
+    text = EXAMPLE.replace(
+        "    dst: /home/themylogin/Dev/truenas\n",
+        "    dst: /home/themylogin/Dev/truenas\n"
+        "    claude_env:\n"
+        "      ANTHROPIC_MODEL: claude-opus-5-5\n"
+        '      MAX_THINKING_TOKENS: "8000"\n',
+    )
+
+    config = load_config(write(tmp_path, text))
+
+    assert config.organizations["truenas"].claude_env == {
+        "ANTHROPIC_MODEL": "claude-opus-5-5",
+        "MAX_THINKING_TOKENS": "8000",
+    }
+
+
+@pytest.mark.parametrize(
+    ("claude_env", "message"),
+    [
+        ("      MAX_THINKING_TOKENS: 8000\n", "MAX_THINKING_TOKENS"),
+        ('      "1FOO": x\n', "'1FOO': must be an environment variable name"),
+        ('      "MY-VAR": x\n', "'MY-VAR': must be an environment variable name"),
+    ],
+)
+def test_invalid_claude_env_is_rejected(tmp_path: Path, claude_env: str, message: str) -> None:
+    text = EXAMPLE.replace(
+        "    dst: /home/themylogin/Dev/truenas\n",
+        "    dst: /home/themylogin/Dev/truenas\n    claude_env:\n" + claude_env,
     )
 
     with pytest.raises(ValidationError, match=message):
@@ -387,6 +423,27 @@ def test_sync_stores_the_mounts_and_empties_them_with_the_file(database_path: st
 
     with Session(create_engine(f"sqlite:///{database_path}")) as session:
         assert list(session.scalars(select(Organization.mounts).order_by(Organization.id))) == ["[]", "[]"]
+
+
+def test_sync_stores_the_claude_env_and_empties_it_with_the_file(database_path: str, tmp_path: Path) -> None:
+    text = EXAMPLE.replace(
+        "    dst: /home/themylogin/Dev/truenas\n",
+        "    dst: /home/themylogin/Dev/truenas\n"
+        "    claude_env:\n"
+        "      ANTHROPIC_MODEL: claude-opus-5-5\n"
+        '      MAX_THINKING_TOKENS: "8000"\n',
+    )
+
+    sync(database_path, tmp_path, text)
+
+    with Session(create_engine(f"sqlite:///{database_path}")) as session:
+        stored = list(session.scalars(select(Organization.claude_env).order_by(Organization.id)))
+    assert stored == ['{"ANTHROPIC_MODEL": "claude-opus-5-5", "MAX_THINKING_TOKENS": "8000"}', "{}"]
+
+    sync(database_path, tmp_path, EXAMPLE)
+
+    with Session(create_engine(f"sqlite:///{database_path}")) as session:
+        assert list(session.scalars(select(Organization.claude_env).order_by(Organization.id))) == ["{}", "{}"]
 
 
 def test_sync_keeps_organizations_removed_from_the_file(database_path: str, tmp_path: Path) -> None:

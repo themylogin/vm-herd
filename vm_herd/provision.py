@@ -42,6 +42,7 @@ async def run(context: Context, vm: Vm, organization: Organization) -> None:
         "ssh_pub_key": ansible.ssh_pub_key,
         "control_codeg_ssh_pub_key": ansible.control_codeg_ssh_pub_key,
         "mounts": json.loads(organization.mounts),
+        "claude_extra_env": json.loads(organization.claude_env),
         "hostname": hostname,
     }
     command = ["ansible-playbook", "-i", f"{vm.ip},", "-u", "root", "--private-key", ansible.ssh_key]

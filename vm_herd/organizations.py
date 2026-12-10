@@ -2,6 +2,7 @@ import asyncio
 from collections.abc import Hashable
 import json
 import os
+import re
 import shlex
 from typing import Annotated, Any, Literal, Self, TypedDict
 
@@ -31,6 +32,12 @@ def absolute_path(path: str) -> str:
     if "\0" in path:
         raise ValueError("must not contain a NUL byte")
     return path
+
+
+def environment_name(name: str) -> str:
+    if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name) is None:
+        raise ValueError(f"{name!r}: must be an environment variable name")
+    return name
 
 
 def directory_name(name: str) -> str:
@@ -93,6 +100,7 @@ class OrganizationConfig(BaseModel):
     dst: Annotated[str, AfterValidator(absolute_path)]
     mounts: list[Mount] = []
     overlay: Overlay | None = None
+    claude_env: dict[Annotated[str, AfterValidator(environment_name)], str] = {}
 
     @model_validator(mode="after")
     def pet_dst_has_placeholder(self) -> Self:
@@ -176,6 +184,7 @@ def sync_organizations(session: Session, config: Config) -> None:
         row.template = organization.template
         row.dst = organization.dst
         row.mounts = json.dumps([mount.model_dump() for mount in organization.mounts])
+        row.claude_env = json.dumps(organization.claude_env)
         row.overlay = None
         if organization.overlay is not None:
             row.overlay = json.dumps(organization.overlay.model_dump())
