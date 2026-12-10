@@ -425,27 +425,6 @@ def test_sync_stores_the_mounts_and_empties_them_with_the_file(database_path: st
         assert list(session.scalars(select(Organization.mounts).order_by(Organization.id))) == ["[]", "[]"]
 
 
-def test_sync_stores_the_claude_env_and_empties_it_with_the_file(database_path: str, tmp_path: Path) -> None:
-    text = EXAMPLE.replace(
-        "    dst: /home/themylogin/Dev/truenas\n",
-        "    dst: /home/themylogin/Dev/truenas\n"
-        "    claude_env:\n"
-        "      ANTHROPIC_MODEL: claude-opus-5-5\n"
-        '      MAX_THINKING_TOKENS: "8000"\n',
-    )
-
-    sync(database_path, tmp_path, text)
-
-    with Session(create_engine(f"sqlite:///{database_path}")) as session:
-        stored = list(session.scalars(select(Organization.claude_env).order_by(Organization.id)))
-    assert stored == ['{"ANTHROPIC_MODEL": "claude-opus-5-5", "MAX_THINKING_TOKENS": "8000"}', "{}"]
-
-    sync(database_path, tmp_path, EXAMPLE)
-
-    with Session(create_engine(f"sqlite:///{database_path}")) as session:
-        assert list(session.scalars(select(Organization.claude_env).order_by(Organization.id))) == ["{}", "{}"]
-
-
 def test_sync_keeps_organizations_removed_from_the_file(database_path: str, tmp_path: Path) -> None:
     sync(database_path, tmp_path, EXAMPLE)
 

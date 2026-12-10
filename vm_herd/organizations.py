@@ -184,7 +184,6 @@ def sync_organizations(session: Session, config: Config) -> None:
         row.template = organization.template
         row.dst = organization.dst
         row.mounts = json.dumps([mount.model_dump() for mount in organization.mounts])
-        row.claude_env = json.dumps(organization.claude_env)
         row.overlay = None
         if organization.overlay is not None:
             row.overlay = json.dumps(organization.overlay.model_dump())

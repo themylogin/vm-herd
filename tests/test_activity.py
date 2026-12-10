@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from tests.conftest import ANSIBLE, FakeVmHerdFs, FakeVmHerdVm, add_organization, add_vms
 from vm_herd import activity, api
-from vm_herd.codeg import ConversationStatus
+from vm_herd.codeg import TabActivity
 from vm_herd.context import Context
 from vm_herd.models import Vm
 from vm_herd.organizations import LiveConfig
@@ -34,22 +34,24 @@ def context_for(database_path: str, *running: int) -> Context:
 
 @pytest.mark.anyio
 @pytest.mark.parametrize(
-    ("statuses", "busy"),
+    ("tabs", "busy"),
     [
-        (["in_progress", "pending_review"], True),
-        (["pending_review", "completed", "cancelled"], False),
+        ([TabActivity("in_progress", 0), TabActivity("pending_review", 0)], True),
+        ([TabActivity("pending_review", 0), TabActivity("completed", 0), TabActivity("cancelled", 0)], False),
+        ([TabActivity("pending_review", 1)], True),
+        ([TabActivity("pending_review", 0)], False),
         ([], False),
     ],
 )
-async def test_busy_rule(database_path: str, statuses: list[ConversationStatus], busy: bool) -> None:
+async def test_busy_rule(database_path: str, tabs: list[TabActivity], busy: bool) -> None:
     add_organization(database_path, "truenas", "TrueNAS", 0, "cattle", "TrueNAS-*", "/home/themylogin/Dev/truenas")
     add_vms(database_path, 1, "192.168.0.254")
     context = context_for(database_path, 1)
 
-    async def fetch_statuses(ip: str) -> list[ConversationStatus]:
-        return statuses
+    async def fetch_activity(ip: str) -> list[TabActivity]:
+        return tabs
 
-    await activity.poll_once(context, fetch_statuses)
+    await activity.poll_once(context, fetch_activity)
 
     assert context.busy.get(1, False) is busy
 
@@ -63,10 +65,10 @@ async def test_failed_request_is_not_busy_and_logs_a_warning(
     context = context_for(database_path, 1)
     context.busy[1] = True
 
-    async def fetch_statuses(ip: str) -> list[ConversationStatus]:
+    async def fetch_activity(ip: str) -> list[TabActivity]:
         raise httpx2.ConnectError("Connection refused")
 
-    await activity.poll_once(context, fetch_statuses)
+    await activity.poll_once(context, fetch_activity)
 
     assert context.busy[1] is False
     assert caplog.messages == [
@@ -86,15 +88,15 @@ async def test_notifies_only_on_change(database_path: str, monkeypatch: pytest.M
         sent.append((method, params))
 
     monkeypatch.setattr(activity, "broadcast", record)
-    statuses: list[ConversationStatus] = ["pending_review"]
+    tabs = [TabActivity("pending_review", 0)]
 
-    async def fetch_statuses(ip: str) -> list[ConversationStatus]:
-        return statuses
+    async def fetch_activity(ip: str) -> list[TabActivity]:
+        return tabs
 
-    await activity.poll_once(context, fetch_statuses)
-    statuses = ["in_progress"]
-    await activity.poll_once(context, fetch_statuses)
-    await activity.poll_once(context, fetch_statuses)
+    await activity.poll_once(context, fetch_activity)
+    tabs = [TabActivity("in_progress", 0)]
+    await activity.poll_once(context, fetch_activity)
+    await activity.poll_once(context, fetch_activity)
 
     assert sent == [
         ("codeg_reachable", {"id": 1}),
@@ -125,14 +127,14 @@ async def test_new_row_is_polled_in_the_next_cycle(database_path: str) -> None:
     context = context_for(database_path, 1)
     polled: list[str] = []
 
-    async def fetch_statuses(ip: str) -> list[ConversationStatus]:
+    async def fetch_activity(ip: str) -> list[TabActivity]:
         polled.append(ip)
         return []
 
-    await activity.poll_once(context, fetch_statuses)
+    await activity.poll_once(context, fetch_activity)
     add_vms(database_path, 1, "192.168.0.198")
     context.running[2] = True
-    await activity.poll_once(context, fetch_statuses)
+    await activity.poll_once(context, fetch_activity)
 
     assert polled == ["control-codeg", "192.168.0.254", "control-codeg", "192.168.0.254", "192.168.0.198"]
 
@@ -158,11 +160,11 @@ async def test_vm_without_ip_is_not_polled_and_not_busy(database_path: str) -> N
     context = context_for(database_path, 1)
     polled: list[str] = []
 
-    async def fetch_statuses(ip: str) -> list[ConversationStatus]:
+    async def fetch_activity(ip: str) -> list[TabActivity]:
         polled.append(ip)
-        return ["in_progress"]
+        return [TabActivity("in_progress", 0)]
 
-    await activity.poll_once(context, fetch_statuses)
+    await activity.poll_once(context, fetch_activity)
 
     assert polled == ["control-codeg", "192.168.0.254"]
     assert context.busy == {1: True}
@@ -175,11 +177,11 @@ async def test_stopped_vm_is_not_polled_and_not_busy(database_path: str) -> None
     context = context_for(database_path, 1)
     polled: list[str] = []
 
-    async def fetch_statuses(ip: str) -> list[ConversationStatus]:
+    async def fetch_activity(ip: str) -> list[TabActivity]:
         polled.append(ip)
-        return ["in_progress"]
+        return [TabActivity("in_progress", 0)]
 
-    await activity.poll_once(context, fetch_statuses)
+    await activity.poll_once(context, fetch_activity)
 
     assert polled == ["control-codeg", "192.168.0.254"]
     assert context.busy == {1: True}
@@ -198,12 +200,12 @@ async def test_control_codeg_is_polled_inside_compose_and_notified_on_change(
     monkeypatch.setattr(activity, "broadcast", record)
     polled: list[str] = []
 
-    async def fetch_statuses(ip: str) -> list[ConversationStatus]:
+    async def fetch_activity(ip: str) -> list[TabActivity]:
         polled.append(ip)
-        return ["in_progress"]
+        return [TabActivity("in_progress", 0)]
 
-    await activity.poll_once(context, fetch_statuses)
-    await activity.poll_once(context, fetch_statuses)
+    await activity.poll_once(context, fetch_activity)
+    await activity.poll_once(context, fetch_activity)
 
     assert polled == ["control-codeg", "control-codeg"]
     assert context.control_busy is True
@@ -217,15 +219,28 @@ async def test_control_codeg_down_is_not_busy_and_vms_are_still_polled(database_
     context = context_for(database_path, 1)
     context.control_busy = True
 
-    async def fetch_statuses(ip: str) -> list[ConversationStatus]:
+    async def fetch_activity(ip: str) -> list[TabActivity]:
         if ip == "control-codeg":
             raise httpx2.ConnectError("Connection refused")
-        return ["in_progress"]
+        return [TabActivity("in_progress", 0)]
 
-    await activity.poll_once(context, fetch_statuses)
+    await activity.poll_once(context, fetch_activity)
 
     assert context.control_busy is False
     assert context.busy == {1: True}
+
+
+@pytest.mark.anyio
+async def test_slow_control_codeg_stays_busy(database_path: str) -> None:
+    context = context_for(database_path)
+    context.control_busy = True
+
+    async def fetch_activity(ip: str) -> list[TabActivity]:
+        raise httpx2.ReadTimeout("timed out")
+
+    await activity.poll_once(context, fetch_activity)
+
+    assert context.control_busy is True
 
 
 @pytest.mark.anyio
@@ -256,23 +271,25 @@ async def test_codeg_return_notifies_once(
     monkeypatch.setattr(activity, "broadcast", record)
     failing = True
 
-    async def fetch_statuses(ip: str) -> list[ConversationStatus]:
+    async def fetch_activity(ip: str) -> list[TabActivity]:
         if failing:
             raise error
         return []
 
-    await activity.poll_once(context, fetch_statuses)
+    await activity.poll_once(context, fetch_activity)
     assert context.reachable[1] is False
     failing = False
-    await activity.poll_once(context, fetch_statuses)
-    await activity.poll_once(context, fetch_statuses)
+    await activity.poll_once(context, fetch_activity)
+    await activity.poll_once(context, fetch_activity)
 
     assert sent == [("codeg_reachable", {"id": 1})]
     assert context.reachable[1] is True
 
 
 @pytest.mark.anyio
-async def test_slow_answer_keeps_the_codeg_reachable(database_path: str, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_slow_answer_keeps_the_codeg_reachable_and_busy(
+    database_path: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
     add_organization(database_path, "truenas", "TrueNAS", 0, "cattle", "TrueNAS-*", "/home/themylogin/Dev/truenas")
     add_vms(database_path, 1, "192.168.0.254")
     context = context_for(database_path, 1)
@@ -286,16 +303,16 @@ async def test_slow_answer_keeps_the_codeg_reachable(database_path: str, monkeyp
     monkeypatch.setattr(activity, "broadcast", record)
     slow = True
 
-    async def fetch_statuses(ip: str) -> list[ConversationStatus]:
+    async def fetch_activity(ip: str) -> list[TabActivity]:
         if slow:
             raise httpx2.ReadTimeout("timed out")
         return []
 
-    await activity.poll_once(context, fetch_statuses)
+    await activity.poll_once(context, fetch_activity)
     assert context.reachable[1] is True
-    assert context.busy[1] is False
+    assert context.busy[1] is True
     slow = False
-    await activity.poll_once(context, fetch_statuses)
+    await activity.poll_once(context, fetch_activity)
 
     assert [method for method, _ in sent] == ["vm_updated"]
 
@@ -312,10 +329,10 @@ async def test_first_success_of_a_running_vm_notifies(database_path: str, monkey
 
     monkeypatch.setattr(activity, "broadcast", record)
 
-    async def fetch_statuses(ip: str) -> list[ConversationStatus]:
+    async def fetch_activity(ip: str) -> list[TabActivity]:
         return []
 
-    await activity.poll_once(context, fetch_statuses)
+    await activity.poll_once(context, fetch_activity)
 
     assert sent == [("codeg_reachable", {"id": 1})]
 
@@ -333,14 +350,14 @@ async def test_control_codeg_return_sends_no_codeg_reachable(
     monkeypatch.setattr(activity, "broadcast", record)
     failing = True
 
-    async def fetch_statuses(ip: str) -> list[ConversationStatus]:
+    async def fetch_activity(ip: str) -> list[TabActivity]:
         if failing:
             raise httpx2.ConnectError("Connection refused")
         return []
 
-    await activity.poll_once(context, fetch_statuses)
+    await activity.poll_once(context, fetch_activity)
     failing = False
-    await activity.poll_once(context, fetch_statuses)
+    await activity.poll_once(context, fetch_activity)
 
     assert sent == []
 
@@ -359,13 +376,13 @@ async def test_start_after_a_stop_notifies_again(database_path: str, monkeypatch
     monkeypatch.setattr(activity, "broadcast", record)
     monkeypatch.setattr(api, "broadcast", record)
 
-    async def fetch_statuses(ip: str) -> list[ConversationStatus]:
+    async def fetch_activity(ip: str) -> list[TabActivity]:
         return []
 
     await api.stop_vm(context, 1)
     assert 1 not in context.reachable
     context.running[1] = True
-    await activity.poll_once(context, fetch_statuses)
+    await activity.poll_once(context, fetch_activity)
 
     assert [method for method, _ in sent] == ["vm_updated", "codeg_reachable"]
 
@@ -378,7 +395,7 @@ async def test_run_survives_an_unexpected_error(
     polls = 0
     second_poll = asyncio.Event()
 
-    async def poll_once(context: Context, fetch_statuses: activity.FetchStatuses) -> None:
+    async def poll_once(context: Context, fetch_activity: activity.FetchActivity) -> None:
         nonlocal polls
         polls += 1
         if polls == 1:
@@ -389,10 +406,10 @@ async def test_run_survives_an_unexpected_error(
     monkeypatch.setattr(activity, "poll_once", poll_once)
     monkeypatch.setattr(asyncio, "sleep", lambda seconds: real_sleep(0))
 
-    async def fetch_statuses(ip: str) -> list[ConversationStatus]:
+    async def fetch_activity(ip: str) -> list[TabActivity]:
         return []
 
-    runner = asyncio.create_task(activity.run(context, fetch_statuses))
+    runner = asyncio.create_task(activity.run(context, fetch_activity))
     await asyncio.wait_for(second_poll.wait(), 5)
     runner.cancel()
 

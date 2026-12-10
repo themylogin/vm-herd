@@ -17,7 +17,7 @@ from starlette.websockets import WebSocket, WebSocketDisconnected
 
 from tests.conftest import ANSIBLE, FakeVmHerdFs, FakeVmHerdVm, add_organization, add_vms
 from vm_herd.app import create_app
-from vm_herd.codeg import Codeg, Conversation, ConversationStatus, SessionSnapshot, Turn, TurnAt
+from vm_herd.codeg import Codeg, Conversation, ConversationStatus, SessionSnapshot, TabActivity, Turn, TurnAt
 from vm_herd.context import Context, broadcast
 from vm_herd.mcp import create_mcp
 from vm_herd.models import Vm
@@ -48,7 +48,7 @@ class FakeCodeg(Codeg):
                 "updated_at": "2026-11-28T13:48:10.589121644Z",
             },
         ]
-        self.snapshots: dict[int, SessionSnapshot] = {11: SessionSnapshot("ec456e7f", "prompting", 2, False)}
+        self.snapshots: dict[int, SessionSnapshot] = {11: SessionSnapshot("ec456e7f", "prompting", 2, False, 0)}
         self.turns: list[Turn] = [
             {"id": "turn-0", "role": "user", "blocks": [{"type": "text", "text": "Fix the mount"}], "timestamp": "t0"},
             {"id": "turn-1", "role": "assistant", "blocks": [{"type": "text", "text": "Done"}], "timestamp": "t1"},
@@ -376,7 +376,7 @@ async def test_get_session_status(context: Context) -> None:
     async with Client(create_mcp(context, lambda ip: codeg), raise_exceptions=True) as client:
         working = await client.call_tool("get_session_status", {"vm_id": 1, "session_id": 11})
         finished = await client.call_tool("get_session_status", {"vm_id": 1, "session_id": 9})
-        codeg.snapshots[11] = SessionSnapshot("ec456e7f", "prompting", 0, True)
+        codeg.snapshots[11] = SessionSnapshot("ec456e7f", "prompting", 0, True, 0)
         waiting = await client.call_tool("get_session_status", {"vm_id": 1, "session_id": 11})
         unknown = await client.call_tool("get_session_status", {"vm_id": 1, "session_id": 99})
 
@@ -408,7 +408,7 @@ async def test_get_session_status(context: Context) -> None:
 async def test_turn_ended_with_open_connection_is_idle(context: Context) -> None:
     codeg = FakeCodeg()
     codeg.conversations[1]["status"] = "pending_review"
-    codeg.snapshots[11] = SessionSnapshot("ec456e7f", "connected", 0, False)
+    codeg.snapshots[11] = SessionSnapshot("ec456e7f", "connected", 0, False, 0)
     async with Client(create_mcp(context, lambda ip: codeg), raise_exceptions=True) as client:
         result = await client.call_tool("get_session_status", {"vm_id": 1, "session_id": 11})
 
@@ -419,7 +419,7 @@ async def test_turn_ended_with_open_connection_is_idle(context: Context) -> None
 @pytest.mark.anyio
 async def test_wait_for_session_returns_when_idle(context: Context) -> None:
     codeg = FakeCodeg()
-    prompting = SessionSnapshot("ec456e7f", "prompting", 1, False)
+    prompting = SessionSnapshot("ec456e7f", "prompting", 1, False, 0)
     codeg.timeline = [("in_progress", prompting), ("in_progress", prompting), ("pending_review", None)]
     async with Client(create_mcp(context, lambda ip: codeg, poll_seconds=0.01), raise_exceptions=True) as client:
         result = await client.call_tool("wait_for_session", {"vm_id": 1, "session_id": 11})
@@ -433,8 +433,8 @@ async def test_wait_for_session_returns_when_idle(context: Context) -> None:
 async def test_wait_for_session_returns_when_waiting_for_input(context: Context) -> None:
     codeg = FakeCodeg()
     codeg.timeline = [
-        ("in_progress", SessionSnapshot("ec456e7f", "prompting", 1, False)),
-        ("in_progress", SessionSnapshot("ec456e7f", "prompting", 1, True)),
+        ("in_progress", SessionSnapshot("ec456e7f", "prompting", 1, False, 0)),
+        ("in_progress", SessionSnapshot("ec456e7f", "prompting", 1, True, 0)),
     ]
     async with Client(create_mcp(context, lambda ip: codeg, poll_seconds=0.01), raise_exceptions=True) as client:
         result = await client.call_tool("wait_for_session", {"vm_id": 1, "session_id": 11})
@@ -535,7 +535,7 @@ async def test_set_session_options_rejects_bad_input(context: Context) -> None:
 
 
 def test_mcp_endpoint_needs_the_bearer_token(database_path: str, tmp_path: Path) -> None:
-    async def fetch_statuses(ip: str) -> list[ConversationStatus]:
+    async def fetch_activity(ip: str) -> list[TabActivity]:
         return []
 
     app = create_app(
@@ -544,7 +544,7 @@ def test_mcp_endpoint_needs_the_bearer_token(database_path: str, tmp_path: Path)
         f"{tmp_path}/workdir",
         FakeVmHerdFs(),
         FakeVmHerdVm(),
-        fetch_statuses,
+        fetch_activity,
         ANSIBLE,
         lambda ip: FakeCodeg(),
         "mcp-secret",

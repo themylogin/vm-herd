@@ -341,18 +341,3 @@ Each `claude_env` key SHALL be an environment variable name: a letter or `_`, th
 #### Scenario: Name with a dash
 - **WHEN** `truenas` has `claude_env: {"MY-VAR": "x"}`
 - **THEN** the backend does not start, and the error names `MY-VAR`
-
-### Requirement: Stored claude environment
-On each start, the backend SHALL store the `claude_env` of each organization in the `claude_env` column of its row as a JSON object, or `{}` when the file has none.
-
-#### Scenario: Environment added and removed
-- **GIVEN** `truenas` has `claude_env` `{}`
-- **WHEN** the file gives `truenas` the `claude_env` of the example file and the backend starts
-- **THEN** `truenas` has `claude_env` `{"ANTHROPIC_MODEL": "claude-opus-5-5", "MAX_THINKING_TOKENS": "8000"}`
-- **WHEN** the file drops `claude_env` and the backend starts again
-- **THEN** `truenas` has `claude_env` `{}`
-
-#### Scenario: Row from before the change
-- **GIVEN** the database has the `truenas` row from before this change
-- **WHEN** the migration runs
-- **THEN** `truenas` has `claude_env` `{}`

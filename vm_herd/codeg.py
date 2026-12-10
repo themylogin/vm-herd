@@ -1,5 +1,6 @@
+import asyncio
 from dataclasses import dataclass
-from typing import Any, Literal, TypedDict
+from typing import Any, Literal, NotRequired, TypedDict
 
 import httpx2
 
@@ -49,6 +50,12 @@ class ToolCall(TypedDict):
     status: str
 
 
+class AsyncTask(TypedDict):
+    task_id: str
+    task_type: str
+    state: str
+
+
 class Snapshot(TypedDict):
     connection_id: str
     conversation_id: int | None
@@ -56,6 +63,8 @@ class Snapshot(TypedDict):
     status: str
     pending_permission: object | None
     active_tool_calls: list[ToolCall]
+    # codeg 0.42.0 omits the field while the session has no background tasks.
+    async_tasks: NotRequired[list[AsyncTask]]
 
 
 class Turn(TypedDict):
@@ -77,6 +86,13 @@ class SessionSnapshot:
     status: str
     pending_tool_calls: int
     waiting_for_permission: bool
+    running_background_tasks: int
+
+
+@dataclass(frozen=True)
+class TabActivity:
+    status: ConversationStatus
+    running_background_tasks: int
 
 
 @dataclass(frozen=True)
@@ -108,8 +124,18 @@ class Codeg:
         by_id = {conversation["id"]: conversation for conversation in conversations}
         return [by_id[tab["conversation_id"]] for tab in tabs["items"] if tab["conversation_id"] in by_id]
 
-    async def open_tab_statuses(self) -> list[ConversationStatus]:
-        return [conversation["status"] for conversation in await self.open_tab_conversations()]
+    async def open_tab_activity(self) -> list[TabActivity]:
+        conversations = await self.open_tab_conversations()
+        snapshots = await asyncio.gather(
+            *(self.snapshot_by_conversation(conversation["id"]) for conversation in conversations)
+        )
+        activity = []
+        for conversation, snapshot in zip(conversations, snapshots):
+            running_background_tasks = 0
+            if snapshot is not None:
+                running_background_tasks = snapshot.running_background_tasks
+            activity.append(TabActivity(conversation["status"], running_background_tasks))
+        return activity
 
     async def open_tab(self, folder_id: int, conversation_id: int) -> None:
         for _ in range(5):
@@ -181,6 +207,7 @@ class Codeg:
             snapshot["status"],
             sum(call["status"] != "completed" for call in snapshot["active_tool_calls"]),
             snapshot["pending_permission"] is not None,
+            sum(task["state"] == "running" for task in snapshot.get("async_tasks", [])),
         )
 
     async def set_config_option(self, connection_id: str, config_id: str, value_id: str) -> None:

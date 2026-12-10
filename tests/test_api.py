@@ -12,7 +12,7 @@ from starlette.testclient import TestClient, WebSocketTestSession
 
 from tests.conftest import ANSIBLE, FakeVmHerdFs, FakeVmHerdVm, add_organization, add_vms
 from vm_herd.app import create_app
-from vm_herd.codeg import Codeg, ConversationStatus
+from vm_herd.codeg import Codeg, TabActivity
 from vm_herd.jsonrpc import JsonRpcError
 from vm_herd.models import Vm
 from vm_herd.organizations import LiveConfig
@@ -44,12 +44,16 @@ def receive(socket: WebSocketTestSession) -> Any:
 
 
 def client(
-    database_path: str, statuses: dict[str, list[ConversationStatus]], fs: FakeVmHerdFs, vm: FakeVmHerdVm
+    database_path: str, statuses: dict[str, list[TabActivity]], fs: FakeVmHerdFs, vm: FakeVmHerdVm
 ) -> TestClient:
-    async def fetch_statuses(ip: str) -> list[ConversationStatus]:
+    async def fetch_activity(ip: str) -> list[TabActivity]:
         return statuses.get(ip, [])
 
     workdir = f"{Path(database_path).parent}/workdir"
+    config_path = Path(database_path).parent / "config.yaml"
+    config_path.write_text(
+        "organizations:\n  truenas:\n    title: TrueNAS\n    type: cattle\n    template: x\n    dst: /x\n"
+    )
     return TestClient(
         create_app(
             database_path,
@@ -57,12 +61,12 @@ def client(
             workdir,
             fs,
             vm,
-            fetch_statuses,
+            fetch_activity,
             ANSIBLE,
             lambda ip: Codeg(ip, "secret", httpx2.AsyncClient()),
             "mcp-secret",
             "http://192.168.0.3:3082",
-            LiveConfig("/nonexistent/config.yaml"),
+            LiveConfig(str(config_path)),
             "/nonexistent/known_hosts",
         )
     )
@@ -119,7 +123,8 @@ def test_list_vms_returns_rows_in_order_with_busy_and_mounted_state(database_pat
     add_vms(database_path, 2, "192.168.0.198")
     fs = FakeVmHerdFs()
     fs.items = [cattle_mount("/srv/vm-herd/workdir/truenas/192.168.0.254")]
-    with client(database_path, {"192.168.0.254": ["in_progress"]}, fs, running("truenas-192.168.0.254")) as test_client:
+    statuses = {"192.168.0.254": [TabActivity("in_progress", 0)]}
+    with client(database_path, statuses, fs, running("truenas-192.168.0.254")) as test_client:
         with test_client.websocket_connect("/rpc") as socket:
             receive(socket)
             socket.send_json({"jsonrpc": "2.0", "method": "list_vms", "id": 1})
@@ -230,10 +235,10 @@ def test_unknown_method(database_path: str) -> None:
 def test_busy_change_reaches_every_client(database_path: str) -> None:
     add_organization(database_path, *TRUENAS)
     add_vms(database_path, 1, "192.168.0.254")
-    statuses: dict[str, list[ConversationStatus]] = {}
+    statuses: dict[str, list[TabActivity]] = {}
     with client(database_path, statuses, FakeVmHerdFs(), running("truenas-192.168.0.254")) as test_client:
         with test_client.websocket_connect("/rpc") as first, test_client.websocket_connect("/rpc") as second:
-            statuses["192.168.0.254"] = ["in_progress"]
+            statuses["192.168.0.254"] = [TabActivity("in_progress", 0)]
             notification = {
                 "jsonrpc": "2.0",
                 "method": "vm_updated",
@@ -992,7 +997,7 @@ def test_stop_marks_the_vm_stopped_and_not_busy(database_path: str) -> None:
     add_organization(database_path, *TRUENAS)
     add_vms(database_path, 1, "192.168.0.254")
     vm = running("truenas-192.168.0.254")
-    statuses: dict[str, list[ConversationStatus]] = {"192.168.0.254": ["in_progress"]}
+    statuses: dict[str, list[TabActivity]] = {"192.168.0.254": [TabActivity("in_progress", 0)]}
     with client(database_path, statuses, FakeVmHerdFs(), vm) as test_client:
         with test_client.websocket_connect("/rpc") as socket:
             assert receive(socket)["params"]["busy"] is True

@@ -1,5 +1,7 @@
 from collections.abc import Mapping
+import os
 
+import anyio
 import pytest
 from sqlalchemy import create_engine, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
@@ -18,7 +20,13 @@ DEBUG_LINE = (
 )
 
 
-def context_for(database_path: str) -> Context:
+def context_for(
+    database_path: str,
+    config: str = "organizations:\n  truenas:\n    title: TrueNAS\n    type: cattle\n    template: x\n    dst: /x\n",
+) -> Context:
+    config_path = f"{os.path.dirname(database_path)}/config.yaml"
+    with open(config_path, "w") as file:
+        file.write(config)
     engine = create_async_engine(f"sqlite+aiosqlite:///{database_path}")
     sessionmaker = async_sessionmaker(engine, expire_on_commit=False)
     return Context(
@@ -29,24 +37,14 @@ def context_for(database_path: str) -> Context:
         FakeVmHerdVm(),
         ANSIBLE,
         "http://192.168.0.3:3082",
-        LiveConfig("/nonexistent/config.yaml"),
+        LiveConfig(config_path),
         "/nonexistent/known_hosts",
     )
 
 
-def seed(
-    database_path: str, ip: str, state: str | None = None, output: str = "", mounts: str = "[]", claude_env: str = "{}"
-) -> None:
+def seed(database_path: str, ip: str, state: str | None = None, output: str = "", mounts: str = "[]") -> None:
     add_organization(
-        database_path,
-        "truenas",
-        "TrueNAS",
-        0,
-        "cattle",
-        "TrueNAS-*",
-        "/home/themylogin/Dev/truenas",
-        mounts=mounts,
-        claude_env=claude_env,
+        database_path, "truenas", "TrueNAS", 0, "cattle", "TrueNAS-*", "/home/themylogin/Dev/truenas", mounts=mounts
     )
     with Session(create_engine(f"sqlite:///{database_path}")) as session:
         vm = Vm(
@@ -122,11 +120,38 @@ async def test_run_passes_the_mounts_of_the_organization(database_path: str, mon
 
 
 @pytest.mark.anyio
-async def test_run_passes_the_claude_env_of_the_organization(
+async def test_run_reads_the_claude_env_from_the_file_at_its_start(
     database_path: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    seed(database_path, "172.30.0.13", claude_env='{"ANTHROPIC_MODEL": "claude-opus-5-5"}')
+    seed(database_path, "172.30.0.13")
     context = context_for(database_path)
+    record_broadcasts(monkeypatch)
+    await provision.start(context, 1)
+    await context.provisions[1]
+    assert stored(database_path)[1].count("claude_extra_env {}") == 1
+
+    await anyio.Path(context.config.path).write_text(
+        "organizations:\n  truenas:\n    title: TrueNAS\n    type: cattle\n    template: x\n    dst: /x\n"
+        "    claude_env:\n      ANTHROPIC_MODEL: claude-opus-5-5\n"
+    )
+    await provision.start(context, 1)
+    await context.provisions[1]
+
+    state, output = stored(database_path)
+    assert state == "done"
+    assert 'claude_extra_env {\\"ANTHROPIC_MODEL\\": \\"claude-opus-5-5\\"}' in output
+
+
+@pytest.mark.anyio
+async def test_run_for_an_organization_missing_from_the_file_gets_no_claude_env(
+    database_path: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seed(database_path, "172.30.0.13")
+    context = context_for(
+        database_path,
+        "organizations:\n  lab:\n    title: Lab\n    type: cattle\n    template: x\n    dst: /x\n"
+        "    claude_env:\n      ANTHROPIC_MODEL: claude-opus-5-5\n",
+    )
     record_broadcasts(monkeypatch)
 
     await provision.start(context, 1)
@@ -134,7 +159,29 @@ async def test_run_passes_the_claude_env_of_the_organization(
 
     state, output = stored(database_path)
     assert state == "done"
-    assert 'claude_extra_env {\\"ANTHROPIC_MODEL\\": \\"claude-opus-5-5\\"}' in output
+    assert "mounts [], claude_extra_env {}" in output
+
+
+@pytest.mark.anyio
+async def test_invalid_file_fails_the_run_before_the_playbook(
+    database_path: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seed(database_path, "172.30.0.13")
+    context = context_for(
+        database_path,
+        "organizations:\n  truenas:\n    title: TrueNAS\n    type: cattle\n    template: x\n    dst: /x\n"
+        "    claude_env:\n      MAX_THINKING_TOKENS: 8000\n",
+    )
+    record_broadcasts(monkeypatch)
+
+    await provision.start(context, 1)
+    await context.provisions[1]
+
+    state, output = stored(database_path)
+    assert state == "failed"
+    assert output.startswith(f"{os.path.dirname(database_path)}/config.yaml: 1 validation error for Config\n")
+    assert "MAX_THINKING_TOKENS" in output
+    assert "PLAY" not in output
 
 
 @pytest.mark.anyio

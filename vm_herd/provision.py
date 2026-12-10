@@ -5,7 +5,9 @@ import logging
 import os
 from typing import TypedDict
 
+from pydantic import ValidationError
 from sqlalchemy import select, update
+import yaml
 
 from vm_herd.context import Context, broadcast, vm_json
 from vm_herd.models import Organization, Vm
@@ -34,20 +36,30 @@ async def run(context: Context, vm: Vm, organization: Organization) -> None:
     hostname = None
     if organization.type == "pet":
         hostname = vm.name
-    variables = {
-        "host_ip": ansible.host_ip,
-        "workdir_src": context.vm_dir(organization.name, vm.name),
-        "workdir": vm.workdir,
-        "claude_dir": ansible.claude_dir,
-        "ssh_pub_key": ansible.ssh_pub_key,
-        "control_codeg_ssh_pub_key": ansible.control_codeg_ssh_pub_key,
-        "mounts": json.loads(organization.mounts),
-        "claude_extra_env": json.loads(organization.claude_env),
-        "hostname": hostname,
-    }
-    command = ["ansible-playbook", "-i", f"{vm.ip},", "-u", "root", "--private-key", ansible.ssh_key]
-    command += ["-e", json.dumps(variables), ansible.playbook]
     try:
+        try:
+            config = await context.config.current()
+        except (OSError, ValidationError, yaml.YAMLError) as error:
+            await append(context, vm, f"{context.config.path}: {error}\n")
+            await finish(context, vm, "failed")
+            return
+        claude_env: dict[str, str] = {}
+        organization_config = config.organizations.get(organization.name)
+        if organization_config is not None:
+            claude_env = organization_config.claude_env
+        variables = {
+            "host_ip": ansible.host_ip,
+            "workdir_src": context.vm_dir(organization.name, vm.name),
+            "workdir": vm.workdir,
+            "claude_dir": ansible.claude_dir,
+            "ssh_pub_key": ansible.ssh_pub_key,
+            "control_codeg_ssh_pub_key": ansible.control_codeg_ssh_pub_key,
+            "mounts": json.loads(organization.mounts),
+            "claude_extra_env": claude_env,
+            "hostname": hostname,
+        }
+        command = ["ansible-playbook", "-i", f"{vm.ip},", "-u", "root", "--private-key", ansible.ssh_key]
+        command += ["-e", json.dumps(variables), ansible.playbook]
         try:
             process = await asyncio.create_subprocess_exec(
                 *command, stdout=PIPE, stderr=STDOUT, env=os.environ | {"PYTHONUNBUFFERED": "1"}

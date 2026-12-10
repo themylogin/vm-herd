@@ -4,7 +4,7 @@ from pathlib import Path
 import httpx2
 import pytest
 
-from vm_herd.codeg import Codeg, SessionSnapshot, TabSaveRefused, TurnAt
+from vm_herd.codeg import Codeg, SessionSnapshot, TabActivity, TabSaveRefused, TurnAt
 
 RECORDED = Path(__file__).parent / "codeg_0_42_0"
 
@@ -19,17 +19,42 @@ def recorded_codeg(requests: list[httpx2.Request]) -> httpx2.MockTransport:
 
 
 @pytest.mark.anyio
-async def test_open_tab_statuses_joins_open_tabs_with_conversations() -> None:
+async def test_open_tab_activity_joins_open_tabs_with_conversations_and_snapshots() -> None:
     requests: list[httpx2.Request] = []
     async with httpx2.AsyncClient(transport=recorded_codeg(requests)) as http:
-        statuses = await Codeg("192.168.0.254", "secret", http).open_tab_statuses()
+        activity = await Codeg("192.168.0.254", "secret", http).open_tab_activity()
 
-    assert statuses == ["pending_review", "in_progress"]
+    assert activity == [TabActivity("pending_review", 0), TabActivity("in_progress", 0)]
     assert [str(request.url) for request in requests] == [
         "http://192.168.0.254:3080/api/list_opened_tabs",
         "http://192.168.0.254:3080/api/list_all_conversations",
+        "http://192.168.0.254:3080/api/acp_get_session_snapshot_by_conversation",
+        "http://192.168.0.254:3080/api/acp_get_session_snapshot_by_conversation",
     ]
     assert json.loads(requests[1].content) == {"includeChildren": True}
+
+
+@pytest.mark.anyio
+async def test_open_tab_activity_counts_running_background_tasks() -> None:
+    conversation_ids: list[int] = []
+
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        method = request.url.path.removeprefix("/api/")
+        if method != "acp_get_session_snapshot_by_conversation":
+            return httpx2.Response(200, content=(RECORDED / f"{method}.json").read_bytes())
+        conversation_id = json.loads(request.content)["conversationId"]
+        conversation_ids.append(conversation_id)
+        if conversation_id != 9:
+            return httpx2.Response(200, content=b"null")
+        snapshot = json.loads((RECORDED / "acp_get_session_snapshot_by_conversation.json").read_bytes())
+        snapshot["async_tasks"] = [{"task_id": "bnggttsh6", "task_type": "shell", "state": "running"}]
+        return httpx2.Response(200, json=snapshot)
+
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(handle)) as http:
+        activity = await Codeg("192.168.0.254", "secret", http).open_tab_activity()
+
+    assert activity == [TabActivity("pending_review", 1), TabActivity("in_progress", 0)]
+    assert conversation_ids == [9, 10]
 
 
 @pytest.mark.anyio
@@ -98,9 +123,9 @@ async def test_open_tab_appends_an_inactive_tab_and_retries_a_refused_save() -> 
 async def test_every_request_carries_the_bearer_token() -> None:
     requests: list[httpx2.Request] = []
     async with httpx2.AsyncClient(transport=recorded_codeg(requests)) as http:
-        await Codeg("192.168.0.254", "secret", http).open_tab_statuses()
+        await Codeg("192.168.0.254", "secret", http).open_tab_activity()
 
-    assert [request.headers["Authorization"] for request in requests] == ["Bearer secret", "Bearer secret"]
+    assert [request.headers["Authorization"] for request in requests] == ["Bearer secret"] * 4
 
 
 @pytest.mark.anyio
@@ -108,14 +133,14 @@ async def test_wrong_secret_raises() -> None:
     transport = httpx2.MockTransport(lambda request: httpx2.Response(401))
     async with httpx2.AsyncClient(transport=transport) as http:
         with pytest.raises(httpx2.HTTPStatusError):
-            await Codeg("192.168.0.254", "wrong", http).open_tab_statuses()
+            await Codeg("192.168.0.254", "wrong", http).open_tab_activity()
 
 
 @pytest.mark.anyio
 async def test_refused_connection_raises() -> None:
     async with httpx2.AsyncClient() as http:
         with pytest.raises(httpx2.ConnectError):
-            await Codeg("127.0.0.1", "secret", http).open_tab_statuses()
+            await Codeg("127.0.0.1", "secret", http).open_tab_activity()
 
 
 @pytest.mark.anyio
@@ -207,7 +232,7 @@ async def test_snapshot_by_conversation_of_a_live_connection() -> None:
     async with httpx2.AsyncClient(transport=recorded_codeg(requests)) as http:
         snapshot = await Codeg("192.168.0.254", "secret", http).snapshot_by_conversation(7)
 
-    assert snapshot == SessionSnapshot("3e49debf-d309-4d67-b80e-24e92e1a8a36", "connected", 0, False)
+    assert snapshot == SessionSnapshot("3e49debf-d309-4d67-b80e-24e92e1a8a36", "connected", 0, False, 0)
     assert json.loads(requests[0].content) == {"conversationId": 7}
 
 
@@ -223,7 +248,25 @@ async def test_snapshot_counts_open_tool_calls_and_a_pending_permission() -> Non
     async with httpx2.AsyncClient(transport=httpx2.MockTransport(handle)) as http:
         snapshot = await Codeg("192.168.0.254", "secret", http).snapshot_by_conversation(7)
 
-    assert snapshot == SessionSnapshot("3e49debf-d309-4d67-b80e-24e92e1a8a36", "prompting", 2, True)
+    assert snapshot == SessionSnapshot("3e49debf-d309-4d67-b80e-24e92e1a8a36", "prompting", 2, True, 0)
+
+
+@pytest.mark.anyio
+async def test_snapshot_counts_running_background_tasks() -> None:
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        snapshot = json.loads((RECORDED / "acp_get_session_snapshot_by_conversation.json").read_bytes())
+        snapshot["async_tasks"] = [
+            {"task_id": "bnggttsh6", "task_type": "shell", "state": "running"},
+            {"task_id": "b7x2kq9pa", "task_type": "shell", "state": "running"},
+            {"task_id": "a1c4zz0rt", "task_type": "shell", "state": "completed"},
+        ]
+        return httpx2.Response(200, json=snapshot)
+
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(handle)) as http:
+        snapshot = await Codeg("192.168.0.254", "secret", http).snapshot_by_conversation(7)
+
+    assert snapshot is not None
+    assert snapshot.running_background_tasks == 2
 
 
 @pytest.mark.anyio

@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 import uvicorn
 
 from vm_herd.app import create_app
-from vm_herd.codeg import Codeg, ConversationStatus
+from vm_herd.codeg import Codeg, TabActivity
 from vm_herd.context import AnsibleConfig
 from vm_herd.organizations import LiveConfig, load_config, sync_organizations
 from vm_herd.vm_herd_fs import VmHerdFs
@@ -24,8 +24,8 @@ token = os.environ["CODEG_BEARER"]
 http = httpx2.AsyncClient()
 
 
-async def fetch_statuses(ip: str) -> list[ConversationStatus]:
-    return await Codeg(ip, token, http).open_tab_statuses()
+async def fetch_activity(ip: str) -> list[TabActivity]:
+    return await Codeg(ip, token, http).open_tab_activity()
 
 
 app = create_app(
@@ -34,7 +34,7 @@ app = create_app(
     os.environ["WORKDIR_PATH"],
     VmHerdFs(os.environ["VM_HERD_FS_URL"], http, int(os.environ["UID"]), int(os.environ["GID"])),
     VmHerdVm(os.environ["VM_HERD_VM_URL"], http),
-    fetch_statuses,
+    fetch_activity,
     AnsibleConfig(
         os.environ["PLAYBOOK_PATH"],
         os.environ["SSH_KEY_PATH"],

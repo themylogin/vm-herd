@@ -94,7 +94,7 @@ On request, the backend SHALL start a provision run for a VM that has an `ip` an
 - **THEN** the request fails with a message that says a run is active
 
 ### Requirement: Playbook command
-A run SHALL execute the image playbook against the `ip` of the VM as user `root` with the private key at `/ssh/id_rsa`. The run SHALL pass `host_ip` from `HOST_IP`, `workdir_src` as `<DATA_DIR>/workdir/<organization name>/<VM name>`, `workdir` from the VM row, `claude_dir` from `CLAUDE_DIR`, `ssh_pub_key` as `/ssh/id_rsa.pub`, `mounts` as the stored mounts of the VM's organization, `claude_extra_env` as the stored `claude_env` of the VM's organization, and `hostname` as the VM name for a `pet` organization and `null` for a `cattle` one. The run SHALL not check the host key of the VM and SHALL not warn about the discovered Python interpreter.
+A run SHALL execute the image playbook against the `ip` of the VM as user `root` with the private key at `/ssh/id_rsa`. The run SHALL pass `host_ip` from `HOST_IP`, `workdir_src` as `<DATA_DIR>/workdir/<organization name>/<VM name>`, `workdir` from the VM row, `claude_dir` from `CLAUDE_DIR`, `ssh_pub_key` as `/ssh/id_rsa.pub`, `mounts` as the stored mounts of the VM's organization, `claude_extra_env` as the `claude_env` of the VM's organization in `config.yaml` at the start of the run, and `hostname` as the VM name for a `pet` organization and `null` for a `cattle` one. The run SHALL not check the host key of the VM and SHALL not warn about the discovered Python interpreter.
 
 #### Scenario: Command for a VM
 - **GIVEN** `DATA_DIR` is `/home/themylogin/Dev/.vm-herd/vm-herd`, `HOST_IP` is `192.168.0.3`, `CLAUDE_DIR` is `/home/themylogin/Dev/.claude`
@@ -338,11 +338,10 @@ The playbook SHALL make the work directory of the VM a codeg folder: when the co
 - **AND** codeg still lists one folder with path `/root/work`
 
 ### Requirement: claude_code agent settings
-The playbook SHALL set the environment of the codeg agent `claude_code` to `CLAUDE_CODE_ATTRIBUTION_HEADER=0`, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`, `CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS=1`, `IS_SANDBOX=1`, merged with `claude_extra_env`, and keep the agent enabled. A `claude_extra_env` key SHALL override a fixed variable with the same name. The playbook SHALL write only when the agent list of codeg shows a different environment. When the agent has no installed version, the playbook SHALL ask codeg to detect the installed claude-agent-acp version. The control codeg SHALL get the four fixed variables only.
+The playbook SHALL set the environment of the codeg agent `claude_code` to `CLAUDE_CODE_ATTRIBUTION_HEADER=0`, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`, `CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS=1`, `IS_SANDBOX=1` and keep the agent enabled. It SHALL write only when the agent list of codeg shows a different environment. When the agent has no installed version, the playbook SHALL ask codeg to detect the installed claude-agent-acp version.
 
 #### Scenario: Fresh VM
 - **GIVEN** codeg on the VM lists `claude_code` with no environment and no installed version
-- **AND** the run has `claude_extra_env={}`
 - **WHEN** the run ends with success
 - **THEN** codeg lists `claude_code` as enabled with the four environment variables
 - **AND** codeg lists the installed version of `claude_code`, `0.100.0` for the current archive
@@ -350,22 +349,26 @@ The playbook SHALL set the environment of the codeg agent `claude_code` to `CLAU
 #### Scenario: Extra variables
 - **GIVEN** the run has `claude_extra_env={"ANTHROPIC_MODEL": "claude-opus-5-5"}`
 - **WHEN** the run ends with success
-- **THEN** codeg lists `claude_code` with the four environment variables and `ANTHROPIC_MODEL=claude-opus-5-5`
+- **THEN** codeg lists `claude_code` with the four environment variables only
 
 #### Scenario: Extra variable overrides a fixed one
 - **GIVEN** the run has `claude_extra_env={"IS_SANDBOX": "0"}`
 - **WHEN** the run ends with success
-- **THEN** codeg lists `claude_code` with `IS_SANDBOX=0` and the other three fixed variables
+- **THEN** codeg lists `claude_code` with `IS_SANDBOX=1` and the other three fixed variables
 
 #### Scenario: Variable removed from the config
-- **GIVEN** codeg lists `claude_code` with the four environment variables and `ANTHROPIC_MODEL=claude-opus-5-5`
-- **AND** the user removed `ANTHROPIC_MODEL` from `claude_env` of the organization
+- **GIVEN** codeg lists `claude_code` with the four environment variables and `ANTHROPIC_MODEL=claude-opus-5-5` from a run before this change
 - **WHEN** the user clicks "Provision again"
 - **THEN** codeg lists `claude_code` with the four environment variables only
 - **AND** the run reports the environment task as changed
 
+#### Scenario: Control codeg
+- **GIVEN** `truenas` has `claude_env: {ANTHROPIC_MODEL: claude-opus-5-5}`
+- **WHEN** `control-codeg-setup` runs
+- **THEN** the control codeg lists `claude_code` with the four environment variables only
+
 #### Scenario: Settings already set
-- **GIVEN** codeg lists `claude_code` with the four environment variables, the variables of `claude_extra_env` and an installed version
+- **GIVEN** codeg lists `claude_code` with the four environment variables and an installed version
 - **WHEN** the same run executes again
 - **THEN** the environment task and the version task report no change
 
@@ -379,11 +382,6 @@ The playbook SHALL set the environment of the codeg agent `claude_code` to `CLAU
 - **WHEN** the run reaches the agent settings
 - **THEN** the run fails and its output names `claude_code`
 
-#### Scenario: Control codeg
-- **GIVEN** `truenas` has `claude_env: {ANTHROPIC_MODEL: claude-opus-5-5}`
-- **WHEN** `control-codeg-setup` runs
-- **THEN** the control codeg lists `claude_code` with the four environment variables only
-
 ### Requirement: Run ends with the VM
 When the user deletes a VM whose provision state is `running`, the backend SHALL end the playbook process before it destroys the machine. No provision notification for that VM SHALL follow.
 
@@ -394,7 +392,7 @@ When the user deletes a VM whose provision state is `running`, the backend SHALL
 - **AND** no client receives `provision_output` or `vm_updated` for `box` afterwards
 
 ### Requirement: Bypass permissions for new chats
-The playbook SHALL write `/etc/claude-code/managed-settings.json` on the VM with `permissions.defaultMode` set to `bypassPermissions` and no other setting. The file SHALL belong to `root` with mode `0644`. The playbook SHALL not change `CLAUDE_DIR`. A run that finds the same file SHALL report no change.
+The playbook SHALL write `/etc/claude-code/managed-settings.json` on the VM with `permissions.defaultMode` set to `bypassPermissions`, `env` set to `claude_extra_env`, and no other setting. The file SHALL belong to `root` with mode `0644`. The playbook SHALL not change `CLAUDE_DIR`. A run that finds the same file SHALL report no change.
 
 #### Scenario: New chat after a run
 - **GIVEN** a run ended with success on the VM `box`
@@ -427,6 +425,11 @@ The playbook SHALL write `/etc/claude-code/managed-settings.json` on the VM with
 - **GIVEN** the user set `permissions.defaultMode` to `default` in `/etc/claude-code/managed-settings.json` on the VM
 - **WHEN** the user clicks "Provision again"
 - **THEN** the run writes `bypassPermissions` again and reports the task as changed
+
+#### Scenario: File without organization variables
+- **GIVEN** a run with `claude_extra_env={}`
+- **WHEN** the run ends with success
+- **THEN** `/etc/claude-code/managed-settings.json` holds `{"permissions": {"defaultMode": "bypassPermissions"}, "env": {}}`
 
 ### Requirement: Control codeg key on the VM
 A run SHALL pass `control_codeg_ssh_pub_key` as `/ssh/control-codeg/id_rsa.pub`. After the wait for SSH, the playbook SHALL add the key from that file to `/root/.ssh/authorized_keys` on the VM. It SHALL keep every other key in that file. A run that finds the key there SHALL report no change for this task.
@@ -470,3 +473,50 @@ The playbook SHALL set the hostname of the VM to `hostname` when it is not `null
 - **GIVEN** a VM whose hostname is already `developer`
 - **WHEN** a run with `hostname=developer` ends
 - **THEN** the hostname task reports `ok`, not `changed`
+
+### Requirement: Claude environment from the live config
+A run SHALL read `config.yaml` at its start and SHALL not need a backend restart to see a changed `claude_env`. A run for a VM whose organization is not in the file SHALL get `claude_extra_env={}`. When the file is unreadable or invalid at the start of a run, the run SHALL fail before the playbook starts, and its output SHALL name the file and the error.
+
+#### Scenario: Changed environment without a restart
+- **GIVEN** the backend runs and `truenas` has no `claude_env`
+- **WHEN** the user adds `claude_env: {ANTHROPIC_MODEL: claude-opus-5-5}` to `truenas` and clicks "Provision again" on `box`
+- **THEN** `ansible-playbook` gets `claude_extra_env={"ANTHROPIC_MODEL": "claude-opus-5-5"}`
+
+#### Scenario: Organization removed from the file
+- **GIVEN** the database has the organization `lab` with the VM `box`, and `config.yaml` has no `lab`
+- **WHEN** a run starts for `box`
+- **THEN** `ansible-playbook` gets `claude_extra_env={}`
+
+#### Scenario: Invalid file at the start of a run
+- **GIVEN** the user changed `truenas` to `claude_env: {MAX_THINKING_TOKENS: 8000}` while the backend runs
+- **WHEN** the user clicks "Provision again" on `box`
+- **THEN** the provision state of `box` is `failed`
+- **AND** the output names `config.yaml` and `MAX_THINKING_TOKENS`
+- **AND** `ansible-playbook` does not start
+
+### Requirement: Organization variables in managed settings
+The `env` of the managed settings file SHALL hold exactly `claude_extra_env`. A new `claude_code` chat on the VM SHALL see these variables, also when the shared `/root/.claude/settings.json` sets the same key. A `claude_extra_env` key SHALL beat a fixed variable of the codeg agent env with the same name.
+
+#### Scenario: Variable in a new chat
+- **GIVEN** a run with `claude_extra_env={"ANTHROPIC_MODEL": "claude-opus-5-5"}` ended with success on `box`
+- **WHEN** the user opens a new `claude_code` chat on `box` and asks it to print `ANTHROPIC_MODEL`
+- **THEN** the chat prints `claude-opus-5-5`
+
+#### Scenario: Shared settings set the same key
+- **GIVEN** `/root/.claude/settings.json` has `env: {ANTHROPIC_MODEL: claude-sonnet-5-5}`
+- **AND** a run with `claude_extra_env={"ANTHROPIC_MODEL": "claude-opus-5-5"}` ended with success on `box`
+- **WHEN** the user opens a new `claude_code` chat on `box`
+- **THEN** the chat sees `ANTHROPIC_MODEL=claude-opus-5-5`
+- **AND** a VM of an organization without `claude_env` sees `claude-sonnet-5-5`
+
+#### Scenario: Override of a fixed variable
+- **GIVEN** a run with `claude_extra_env={"IS_SANDBOX": "0"}` ended with success on `box`
+- **WHEN** the user opens a new `claude_code` chat on `box`
+- **THEN** the chat sees `IS_SANDBOX=0`
+
+#### Scenario: Variable removed from the config
+- **GIVEN** the managed settings file on `box` has `env` `{"ANTHROPIC_MODEL": "claude-opus-5-5"}`
+- **AND** the user removed `ANTHROPIC_MODEL` from `claude_env` of the organization
+- **WHEN** the user clicks "Provision again"
+- **THEN** the managed settings file has `env` `{}`
+- **AND** the run reports the managed settings task as changed

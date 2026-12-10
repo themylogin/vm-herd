@@ -167,7 +167,7 @@ def test_claude_env_starts_empty_and_goes_away_on_downgrade(tmp_path: str, monke
             )
         )
 
-    command.upgrade(config, "head")
+    command.upgrade(config, "945fa99ed5e9")
 
     with engine.connect() as connection:
         assert connection.execute(text("SELECT claude_env FROM organization")).all() == [("{}",)]
@@ -177,3 +177,31 @@ def test_claude_env_starts_empty_and_goes_away_on_downgrade(tmp_path: str, monke
     with engine.connect() as connection:
         columns = [row[1] for row in connection.execute(text("PRAGMA table_info(organization)"))]
         assert "claude_env" not in columns
+
+
+def test_claude_env_is_gone_at_head_and_comes_back_empty_on_downgrade(
+    tmp_path: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("DATABASE_PATH", f"{tmp_path}/vm-herd.db")
+    config = Config()
+    config.set_main_option("script_location", "migrations")
+    command.upgrade(config, "945fa99ed5e9")
+    engine = create_engine(f"sqlite:///{tmp_path}/vm-herd.db")
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                'INSERT INTO organization (id, name, title, "order", type, template, dst, claude_env) '
+                "VALUES (1, 'truenas', 'TrueNAS', 0, 'cattle', '*', '/', '{\"ANTHROPIC_MODEL\": \"x\"}')"
+            )
+        )
+
+    command.upgrade(config, "head")
+
+    with engine.connect() as connection:
+        columns = [row[1] for row in connection.execute(text("PRAGMA table_info(organization)"))]
+        assert "claude_env" not in columns
+
+    command.downgrade(config, "945fa99ed5e9")
+
+    with engine.connect() as connection:
+        assert connection.execute(text("SELECT claude_env FROM organization")).all() == [("{}",)]

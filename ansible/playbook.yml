@@ -106,7 +106,7 @@
     - name: Set bypass permissions as the default Claude mode
       ansible.builtin.copy:
         dest: /etc/claude-code/managed-settings.json
-        content: "{{ {'permissions': {'defaultMode': 'bypassPermissions'}} | to_nice_json }}\n"
+        content: "{{ {'permissions': {'defaultMode': 'bypassPermissions'}, 'env': claude_extra_env} | to_nice_json }}\n"
         mode: "0644"
 
     - name: Write the codeg server unit

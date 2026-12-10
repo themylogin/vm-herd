@@ -28,7 +28,7 @@ def create_app(
     workdir: str,
     fs: VmHerdFs,
     vm: VmHerdVm,
-    fetch_statuses: activity.FetchStatuses,
+    fetch_activity: activity.FetchActivity,
     ansible: AnsibleConfig,
     codeg_for: Callable[[str], Codeg],
     mcp_bearer: str,
@@ -58,7 +58,7 @@ def create_app(
         await mounts.load_mounted(context)
         await machines.load_running(context)
         async with mcp.session_manager.run(), asyncio.TaskGroup() as tasks:
-            poller = tasks.create_task(activity.run(context, fetch_statuses))
+            poller = tasks.create_task(activity.run(context, fetch_activity))
             resolver = tasks.create_task(ips.run(context))
             yield
             poller.cancel()
