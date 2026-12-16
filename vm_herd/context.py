@@ -54,6 +54,7 @@ class Context:
     config: LiveConfig
     known_hosts: str
     control_busy: bool = False
+    states_at: float | None = None
     busy: dict[int, bool] = field(default_factory=dict)
     reachable: dict[int, bool] = field(default_factory=dict)
     mounted: dict[int, int] = field(default_factory=dict)

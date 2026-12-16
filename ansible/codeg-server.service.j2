@@ -4,8 +4,8 @@ Description=codeg server
 After=network.target {{ mount_units.results[0].stdout }}.mount
 RequiresMountsFor=/root/.claude
 {% else %}
-After=network.target
-RequiresMountsFor={{ workdir }} /root/.claude
+Wants=network-online.target
+After=network-online.target remote-fs.target
 {% endif %}
 StartLimitIntervalSec=0
 

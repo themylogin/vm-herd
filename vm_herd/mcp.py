@@ -298,7 +298,8 @@ def create_mcp(
 
     @mcp.tool()
     async def list_vms(organization_id: int | None = None) -> Vms:
-        """List the VMs, of one organization when organization_id is given."""
+        """List the VMs with their current state, of one organization when organization_id is given."""
+        unwrap(await api.refresh_vms(context))
         vms: list[VmJson] = unwrap(await api.list_vms(context))
         return {
             "vms": [vm_item(vm) for vm in vms if organization_id is None or vm["organization_id"] == organization_id]

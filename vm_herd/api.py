@@ -10,8 +10,8 @@ from jsonrpcserver import Error, InvalidParams, Result, Success
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import IntegrityError
 
-from vm_herd import provision
-from vm_herd.context import Context, apply_states, broadcast, vm_json
+from vm_herd import machines, provision
+from vm_herd.context import Context, broadcast, vm_json
 from vm_herd.jsonrpc import JsonRpcError
 from vm_herd.models import Organization, Vm
 from vm_herd.organizations import SharedOverlayJson, StoredOverlayJson
@@ -90,6 +90,11 @@ async def get_control(context: Context) -> Result:
 
 
 async def list_vms(context: Context) -> Result:
+    if machines.states_stale(context):
+        try:
+            await machines.refresh(context)
+        except (JsonRpcError, httpx2.HTTPError) as error:
+            logger.warning("vm-herd-vm list_vms failed: %r", error)
     async with context.sessionmaker() as session:
         vms = await session.scalars(select(Vm).order_by(Vm.order, Vm.id))
         return Success([vm_json(context, vm) for vm in vms])
@@ -373,11 +378,9 @@ async def delete_vm(context: Context, id: int) -> Result:
 
 async def refresh_vms(context: Context) -> Result:
     try:
-        items = await context.vm.list_vms()
+        await machines.refresh(context)
     except (JsonRpcError, httpx2.HTTPError) as error:
         return Error(-32000, str(error))
-    for vm in await apply_states(context, items):
-        await broadcast(context, "vm_updated", vm_json(context, vm))
     return Success(None)
 
 

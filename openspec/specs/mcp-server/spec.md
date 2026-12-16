@@ -66,7 +66,7 @@ The tool `list_templates` with argument `organization_id` SHALL return the resul
 - **THEN** the result has `isError` `true` and a text that contains `No organization with id 99`
 
 ### Requirement: List VMs tool
-The tool `list_vms` with optional argument `organization_id` SHALL return the VMs in the order of the `/rpc` method `list_vms`, limited to that organization when given. Each item SHALL have `id`, `organization_id`, `name`, `title`, `ip`, `running`, `busy` and `provision`.
+The tool `list_vms` with optional argument `organization_id` SHALL read the running states from the daemon, as the `/rpc` method `refresh_vms` does, and then return the VMs in the order of the `/rpc` method `list_vms`, limited to that organization when given. A failed read SHALL give a tool error with the daemon's message. Each item SHALL have `id`, `organization_id`, `name`, `title`, `ip`, `running`, `busy` and `provision`.
 
 #### Scenario: VMs of one organization
 - **GIVEN** VM 1 (`192.168.0.254`, organization 1, running) and VM 2 (`192.168.0.198`, organization 2) exist
@@ -76,6 +76,16 @@ The tool `list_vms` with optional argument `organization_id` SHALL return the VM
 #### Scenario: All VMs
 - **WHEN** a client calls `list_vms` without arguments
 - **THEN** the result lists VM 1 and VM 2
+
+#### Scenario: Stored state is stale
+- **GIVEN** the backend stores VM 1 as running and the daemon lists its machine with state `poweroff`
+- **WHEN** a client calls `list_vms`
+- **THEN** the item of VM 1 has `"running": false`
+
+#### Scenario: Daemon down
+- **GIVEN** the daemon does not answer
+- **WHEN** a client calls `list_vms`
+- **THEN** the result has `isError` `true` and the text `Connection refused`
 
 ### Requirement: Create VM tool
 The tool `create_vm` with arguments `organization_id`, `name`, `template`, `cpus`, `memory`, `disks` and `disk_size` SHALL do what the `/rpc` method `create_vm` does with the same params, send the same notifications to the connected pages, and return the VM in the `list_vms` tool item shape. Its errors SHALL become tool errors.

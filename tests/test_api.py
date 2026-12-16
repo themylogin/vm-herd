@@ -2,6 +2,7 @@ import asyncio
 import json
 import os
 from pathlib import Path
+import time
 from typing import Any
 
 import httpx2
@@ -1060,6 +1061,28 @@ def test_refresh_notifies_changed_vms_only_and_clears_their_pending_ip(database_
     assert (notification["params"]["id"], notification["params"]["running"], notification["params"]["ip_pending"]) == (
         2,
         False,
+        False,
+    )
+
+
+def test_list_vms_rereads_the_states_after_five_minutes(database_path: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    add_organization(database_path, *TRUENAS)
+    add_vms(database_path, 1, "192.168.0.254")
+    vm = running("truenas-192.168.0.254")
+    started = time.monotonic()
+    with client(database_path, {}, FakeVmHerdFs(), vm) as test_client:
+        with test_client.websocket_connect("/rpc") as socket:
+            vm.machines = [{"name": "truenas-192.168.0.254", "state": "poweroff"}]
+            socket.send_json({"jsonrpc": "2.0", "method": "list_vms", "id": 1})
+            assert receive(socket)["result"][0]["running"] is True
+            monkeypatch.setattr("vm_herd.machines.monotonic", lambda: started + 301)
+            socket.send_json({"jsonrpc": "2.0", "method": "list_vms", "id": 2})
+            notification = receive(socket)
+            assert receive(socket)["result"][0]["running"] is False
+
+    assert (notification["method"], notification["params"]["id"], notification["params"]["running"]) == (
+        "vm_updated",
+        1,
         False,
     )
 

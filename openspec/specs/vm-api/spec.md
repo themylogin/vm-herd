@@ -14,7 +14,7 @@ The backend SHALL serve JSON-RPC 2.0 over a WebSocket at path `/rpc`. Each text 
 - **THEN** the backend answers with error code `-32601`
 
 ### Requirement: List VMs
-The method `list_vms` SHALL return every row of the `vm` table, ordered by `order` and then by `id`. Each item SHALL have `id`, `organization_id`, `name`, `ip`, `title`, `template`, `busy`, `mounted`, `running`, `ip_pending` and `provision`. `ip` SHALL be `null` for a VM without an IP. `template` SHALL be the template name given to `create_vm`, or the empty string for a VM that was added without one. `ip_pending` SHALL be `true` while the backend resolves the IP of the VM. `provision` SHALL be the provision state of the VM: `null`, `"running"`, `"failed"` or `"done"`.
+The method `list_vms` SHALL return every row of the `vm` table, ordered by `order` and then by `id`. The backend SHALL keep the running states in memory. When they are older than 5 minutes, `list_vms` SHALL read them from the daemon first and send `vm_updated` for each changed VM. When that read fails, it SHALL log a warning and return the stored states. Each item SHALL have `id`, `organization_id`, `name`, `ip`, `title`, `template`, `busy`, `mounted`, `running`, `ip_pending` and `provision`. `ip` SHALL be `null` for a VM without an IP. `template` SHALL be the template name given to `create_vm`, or the empty string for a VM that was added without one. `ip_pending` SHALL be `true` while the backend resolves the IP of the VM. `provision` SHALL be the provision state of the VM: `null`, `"running"`, `"failed"` or `"done"`.
 
 #### Scenario: Two VMs
 - **GIVEN** the table has VM 1 (`192.168.0.254`, organization 1) and VM 2 (`192.168.0.198`, organization 2), both with `name` equal to `ip` and no template
@@ -94,6 +94,12 @@ The backend SHALL send the notification `vm_updated` to every connected client w
 - **WHEN** a client calls `refresh_vms`
 - **THEN** every client receives `vm_updated` with `"running": false` for VM 2
 - **AND** no client receives `vm_updated` for VM 1
+
+#### Scenario: Stored states expire
+- **GIVEN** VM 1 is running, the daemon now lists its machine with state `poweroff`, and the last read is 5 minutes old
+- **WHEN** a client calls `list_vms`
+- **THEN** every client receives `vm_updated` with `"running": false` for VM 1
+- **AND** the result has `"running": false` for VM 1
 
 #### Scenario: No change
 - **WHEN** a polling cycle finds the same busy state as before

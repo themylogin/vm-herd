@@ -275,14 +275,15 @@ After the mounts, the playbook SHALL unpack `codeg.tar` and `claude-agent-acp.ta
 - **THEN** the VM gets the new `/opt/codeg` content without a new VM
 
 ### Requirement: codeg server unit
-The playbook SHALL write `/etc/systemd/system/codeg-server.service` after the archives. The unit SHALL run `/opt/codeg/codeg-server` with `CODEG_TOKEN` set to `CODEG_BEARER` and `CODEG_STATIC_DIR` set to `/opt/codeg/web`. It SHALL start with `multi-user.target`, order itself after the two mounts, restart always after 5 seconds, and set `StartLimitIntervalSec=0`. On a VM with `/usr/lib/systemd/system/middlewared.service`, the unit SHALL order itself after the work directory mount unit without requiring it, and SHALL require the `/root/.claude` mount. The playbook SHALL enable and start the unit, and SHALL restart it when the unit file or an archive changed.
+The playbook SHALL write `/etc/systemd/system/codeg-server.service` after the archives. The unit SHALL run `/opt/codeg/codeg-server` with `CODEG_TOKEN` set to `CODEG_BEARER` and `CODEG_STATIC_DIR` set to `/opt/codeg/web`. It SHALL start with `multi-user.target`, restart always after 5 seconds, and set `StartLimitIntervalSec=0`. On a VM without `middlewared.service`, the unit SHALL want and order itself after `network-online.target` and order itself after `remote-fs.target`. It SHALL not require the mount units, because `RequiresMountsFor` starts a mount unit directly at boot and bypasses the automount; when the network is not up yet, the mount fails and the server never starts. The first access from the server triggers the automount. On a VM with `/usr/lib/systemd/system/middlewared.service`, the unit SHALL order itself after the work directory mount unit without requiring it, and SHALL require the `/root/.claude` mount. The playbook SHALL enable and start the unit, and SHALL restart it when the unit file or an archive changed.
 
 #### Scenario: Unit after a run
 - **GIVEN** `CODEG_BEARER` is `secret` and `workdir` is `/root/work` on a VM without `middlewared.service`
 - **WHEN** a run ends with success
 - **THEN** `systemctl is-active codeg-server` prints `active` on the VM
 - **AND** `systemctl is-enabled codeg-server` prints `enabled`
-- **AND** the unit holds `ExecStart=/opt/codeg/codeg-server`, `CODEG_TOKEN=secret`, `CODEG_STATIC_DIR=/opt/codeg/web` and `RequiresMountsFor=/root/work /root/.claude`
+- **AND** the unit holds `ExecStart=/opt/codeg/codeg-server`, `CODEG_TOKEN=secret`, `CODEG_STATIC_DIR=/opt/codeg/web`, `Wants=network-online.target` and `After=network-online.target remote-fs.target`
+- **AND** the unit holds no `RequiresMountsFor`
 
 #### Scenario: Unit after a run on a TrueNAS VM
 - **GIVEN** `workdir` is `/root/work` on a VM with `/usr/lib/systemd/system/middlewared.service`

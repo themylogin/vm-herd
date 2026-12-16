@@ -130,18 +130,19 @@ def context(database_path: str, tmp_path: Path) -> Context:
     sessionmaker = async_sessionmaker(
         create_async_engine(f"sqlite+aiosqlite:///{database_path}"), expire_on_commit=False
     )
+    vm = FakeVmHerdVm()
+    vm.machines = [{"name": "truenas-192.168.0.254", "state": "running"}]
     context = Context(
         sessionmaker,
         "/srv/vm-herd",
         f"{tmp_path}/workdir",
         FakeVmHerdFs(),
-        FakeVmHerdVm(),
+        vm,
         ANSIBLE,
         "http://192.168.0.3:3082",
         LiveConfig(f"{tmp_path}/config.yaml"),
         f"{tmp_path}/known_hosts",
     )
-    context.running = {1: True}
     return context
 
 
@@ -220,6 +221,29 @@ async def test_list_vms(context: Context) -> None:
     }
     assert every.structured_content is not None
     assert [vm["id"] for vm in every.structured_content["vms"]] == [1, 2]
+
+
+@pytest.mark.anyio
+async def test_list_vms_reads_the_states_from_the_daemon(context: Context) -> None:
+    context.running = {1: True}
+    vm: FakeVmHerdVm = context.vm  # type: ignore[assignment]
+    vm.machines = [{"name": "truenas-192.168.0.254", "state": "poweroff"}]
+    async with Client(create_mcp(context, lambda ip: FakeCodeg()), raise_exceptions=True) as client:
+        result = await client.call_tool("list_vms", {"organization_id": 1})
+
+    assert result.structured_content is not None
+    assert result.structured_content["vms"][0]["running"] is False
+
+
+@pytest.mark.anyio
+async def test_list_vms_fails_when_the_daemon_is_down(context: Context) -> None:
+    vm: FakeVmHerdVm = context.vm  # type: ignore[assignment]
+    vm.error = httpx2.ConnectError("Connection refused")
+    async with Client(create_mcp(context, lambda ip: FakeCodeg())) as client:
+        result = await client.call_tool("list_vms")
+
+    assert result.is_error
+    assert result.content[0].text == "Error executing tool list_vms: Connection refused"  # type: ignore[union-attr]
 
 
 @pytest.mark.anyio
