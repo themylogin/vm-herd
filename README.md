@@ -1,5 +1,24 @@
 # vm-herd
 
+## ⚠️ Maintenance
+
+This is the only section of this file that is not AI slop. The rest is still to be organized.
+
+### 1.1. Updating claude
+
+When Anthropic releases new models:
+
+1. Rebuild the claude-agent-acp archive:
+   ```
+   cd contrib/claude-agent-acp
+   docker run --rm -e DEBIAN_FRONTEND=noninteractive -v "$PWD":/w -w /w node:24-bookworm-slim sh -c \
+     'apt-get update && apt-get install -y --no-install-recommends ansible ca-certificates && ansible-playbook -i localhost, -c local playbook.yml'
+   ```
+2. Click "Provision again" on each VM.
+3. Run `docker compose up -d --build` to update the control codeg.
+
+## 👎 AI slop README
+
 One page with a tab for each organization and, below it, a tab for each VM of the selected organization. The current VM tab shows the codeg workspace of the VM. vm-herd stores the organization and the VM tabs that were last clicked in any browser, and the page opens there after a reload. Pages that are already open keep their tabs. A page reconnects to the backend on its own after a restart and then refreshes its tabs. A menu action while it is disconnected shows "Not connected". A spinner on a tab means that an open codeg tab on that VM is in progress. A green checkmark means that no open codeg tab is in progress. A purple spinner means that a running VM waits for its IP or for its provision run. It replaces the other two icons. An organization tab shows a spinner when one of its VMs does. The organization tabs start with a "Control" tab, which shows the [control codeg](#control-codeg). To rename a VM tab, double-click it, or right-click it and choose "Rename". The right end of the VM tabs shows the IP of the current VM. The right-click menu starts with the IP line. Then come "Mount" or "Mounted", "Start" or "Stop", the provision item, "Rename" and a red "Delete", in this order. Drag an organization tab or a VM tab sideways along its row; the other tabs move aside while you hold the button. A drag does not select the tab. Every open page follows, and the order stays after a restart.
 
 The `+` button at the right end of the VM tabs adds a VM. It asks for a name, a template, the CPUs, the memory in GB, the number of disks and the disk size in GB. While vm-herd-vm copies the disks, the form is locked and a spinner replaces "Create". In a `cattle` organization the name is prefilled, in the style of Docker container names. The templates are the [vm-herd-vm](../vm-herd-vm) templates whose name matches the organization `template` glob. The chosen template fills the four size fields. The VM gets the work directory `DATA_DIR/workdir/<organization>/<name>`. In an organization with `overlay.shared`, vm-herd-fs then binds the shared entries into it. Then vm-herd-vm creates the machine `<organization>-<name>` from the template. A name that another VM of the organization has creates nothing. When the bind or vm-herd-vm fails, the VM is removed again and the dialog shows the error. After the machine exists and a pet VM is mounted, vm-herd starts the machine, so the IP lookup and the first provision run follow on their own. When the start fails, the dialog shows the error and the VM stays, stopped; start it from the right-click menu.
