@@ -40,6 +40,7 @@ class AnsibleConfig:
     host_ip: str
     claude_dir: str
     control_codeg_ssh_pub_key: str
+    timezone: str
 
 
 @dataclass

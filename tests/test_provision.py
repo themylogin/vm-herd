@@ -16,7 +16,7 @@ from vm_herd.organizations import LiveConfig
 DEBUG_LINE = (
     "Provisioning 172.30.0.13: 192.168.0.3:/srv/vm-herd/workdir/truenas/box on /root/work, "
     "192.168.0.3:/home/themylogin/Dev/.claude on /root/.claude, key /ssh/id_rsa.pub, "
-    "control key /ssh/control-codeg/id_rsa.pub, hostname None, mounts [], claude_extra_env {}"
+    "control key /ssh/control-codeg/id_rsa.pub, hostname None, mounts [], claude_extra_env {}, timezone Europe/Berlin"
 )
 
 

@@ -85,6 +85,26 @@
         label: "{{ item.item.dst }}"
       when: use_mount_units
 
+    - name: Set the timezone
+      community.general.timezone:
+        name: "{{ timezone }}"
+      when: not middlewared_service.stat.exists
+
+    # The TrueNAS middleware rewrites /etc/localtime from its database at every
+    # boot, so the zone goes into that database.
+    - name: Read the TrueNAS general settings
+      ansible.builtin.command:
+        argv: ["midclt", "call", "system.general.config"]
+      register: system_general
+      changed_when: false
+      when: middlewared_service.stat.exists
+
+    - name: Set the TrueNAS timezone
+      ansible.builtin.command:
+        argv: ["midclt", "call", "system.general.update", "{{ {'timezone': timezone} | to_json }}"]
+      changed_when: true
+      when: middlewared_service.stat.exists and (system_general.stdout | from_json).timezone != timezone
+
     - name: Unpack codeg
       ansible.builtin.unarchive:
         src: "{{ playbook_dir }}/../contrib/codeg/codeg.tar"

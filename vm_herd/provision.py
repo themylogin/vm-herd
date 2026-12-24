@@ -57,6 +57,7 @@ async def run(context: Context, vm: Vm, organization: Organization) -> None:
             "mounts": json.loads(organization.mounts),
             "claude_extra_env": claude_env,
             "hostname": hostname,
+            "timezone": ansible.timezone,
         }
         command = ["ansible-playbook", "-i", f"{vm.ip},", "-u", "root", "--private-key", ansible.ssh_key]
         command += ["-e", json.dumps(variables), ansible.playbook]
