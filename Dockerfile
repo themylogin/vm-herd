@@ -87,4 +87,6 @@ RUN ln -s /opt/claude-agent-acp/lib/node_modules/@agentclientprotocol/claude-age
 CMD ["control-codeg-start"]
 
 FROM nginx:alpine AS control-codeg
-COPY control-codeg/nginx.conf /etc/nginx/conf.d/default.conf
+ARG CODEG_BEARER
+RUN --mount=type=bind,source=control-codeg/nginx.conf,target=/tmp/nginx.conf \
+    envsubst '${CODEG_BEARER}' < /tmp/nginx.conf > /etc/nginx/conf.d/default.conf

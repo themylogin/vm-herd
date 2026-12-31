@@ -123,7 +123,7 @@ def test_page_load_shows_one_tab_per_vm_and_the_first_is_current(page: Page) -> 
     open_page(page)
 
     expect(vm_tabs(page).first).to_have_attribute("aria-selected", "true")
-    expect(page.locator("iframe")).to_have_attribute("src", "http://172.30.0.11:3080/workspace")
+    expect(page.locator("iframe")).to_have_attribute("src", "http://172.30.0.11:3081/workspace")
 
 
 def test_click_switches_the_current_tab_and_iframe(page: Page) -> None:
@@ -133,7 +133,7 @@ def test_click_switches_the_current_tab_and_iframe(page: Page) -> None:
 
     expect(vm_tabs(page).nth(1)).to_have_attribute("aria-selected", "true")
     expect(vm_tabs(page).first).to_have_attribute("aria-selected", "false")
-    expect(page.locator("iframe:visible")).to_have_attribute("src", "http://172.30.0.12:3080/workspace")
+    expect(page.locator("iframe:visible")).to_have_attribute("src", "http://172.30.0.12:3081/workspace")
     expect(page.frame_locator("iframe:visible").locator("h1")).to_have_text("codeg workspace 172.30.0.12")
 
 
@@ -233,7 +233,7 @@ def test_organization_selection_shows_only_its_vms(page: Page) -> None:
     organization_tabs(page).nth(1).click()
 
     expect(vm_tabs(page)).to_have_text(["172.30.0.13"])
-    expect(page.locator("iframe:visible")).to_have_attribute("src", "http://172.30.0.13:3080/workspace")
+    expect(page.locator("iframe:visible")).to_have_attribute("src", "http://172.30.0.13:3081/workspace")
 
 
 def test_organization_without_vms_shows_no_tabs_and_no_iframe(page: Page) -> None:
@@ -660,7 +660,7 @@ def test_started_vm_waits_for_its_ip_and_then_shows_it(page: Page) -> None:
     expect(menu(page).get_by_label("Resolving")).to_have_count(0)
     page.keyboard.press("Escape")
     tab.click()
-    expect(page.locator("iframe:visible")).to_have_attribute("src", "http://172.30.0.13:3080/workspace")
+    expect(page.locator("iframe:visible")).to_have_attribute("src", "http://172.30.0.13:3081/workspace")
 
 
 def provision_item(page: Page) -> Locator:
@@ -722,7 +722,7 @@ def workspace_loads(page: Page) -> list[str]:
     loads: list[str] = []
 
     def record(request: Request) -> None:
-        if request.url == "http://172.30.0.13:3080/workspace":
+        if request.url == "http://172.30.0.13:3081/workspace":
             loads.append(request.url)
 
     page.on("request", record)
@@ -774,7 +774,7 @@ def test_codeg_return_reloads_the_current_iframe_once(page: Page) -> None:
 def test_codeg_return_reloads_a_hidden_iframe_and_not_the_current_one(page: Page) -> None:
     loads = workspace_loads(page)
     current_loads: list[str] = []
-    page.on("request", lambda request: current_loads.append(request.url) if "172.30.0.11:3080" in request.url else None)
+    page.on("request", lambda request: current_loads.append(request.url) if "172.30.0.11:3081" in request.url else None)
     open_page(page)
     organization_tabs(page).nth(1).click()
     wait_for_loads(page, loads, 1)
@@ -783,7 +783,7 @@ def test_codeg_return_reloads_a_hidden_iframe_and_not_the_current_one(page: Page
     restart_codeg("172.30.0.13")
 
     wait_for_loads(page, loads, 2)
-    assert current_loads == ["http://172.30.0.11:3080/workspace"]
+    assert current_loads == ["http://172.30.0.11:3081/workspace"]
 
 
 def test_codeg_return_loads_no_iframe_of_a_tab_never_visited(page: Page) -> None:
@@ -1167,7 +1167,7 @@ def test_drag_selects_neither_a_vm_tab_nor_an_organization_tab(page: Page) -> No
     expect(organization_tabs(page)).to_have_text(["Three", "One", "Two", "Four", "Five"])
 
     expect(vm_tabs(page).filter(has_text="172.30.0.11")).to_have_attribute("aria-selected", "true")
-    expect(page.locator("iframe:visible")).to_have_attribute("src", "http://172.30.0.11:3080/workspace")
+    expect(page.locator("iframe:visible")).to_have_attribute("src", "http://172.30.0.11:3081/workspace")
     expect(organization_tabs(page).filter(has_text="One")).to_have_attribute("aria-selected", "true")
 
 
@@ -1273,7 +1273,7 @@ def test_reload_keeps_the_current_vm_tab(page: Page) -> None:
 
     expect(vm_tabs(page)).to_have_text(["172.30.0.11", "172.30.0.12"])
     expect(vm_tabs(page).nth(1)).to_have_attribute("aria-selected", "true")
-    expect(page.locator("iframe:visible")).to_have_attribute("src", "http://172.30.0.12:3080/workspace")
+    expect(page.locator("iframe:visible")).to_have_attribute("src", "http://172.30.0.12:3081/workspace")
 
 
 def test_reload_keeps_the_organization(page: Page) -> None:
@@ -1431,7 +1431,7 @@ class RpcLink:
 def test_notifications_arrive_after_a_reconnect(page: Page) -> None:
     link = RpcLink(page)
     loads: list[str] = []
-    page.on("request", lambda request: loads.append(request.url) if "172.30.0.11:3080" in request.url else None)
+    page.on("request", lambda request: loads.append(request.url) if "172.30.0.11:3081" in request.url else None)
     open_page(page)
     expect(vm_tabs(page).first.get_by_label("Idle")).to_be_visible()
 
@@ -1444,7 +1444,7 @@ def test_notifications_arrive_after_a_reconnect(page: Page) -> None:
     expect(vm_tabs(page).first.get_by_label("Busy")).to_be_visible(timeout=10000)
     set_statuses("172.30.0.11", ["pending_review"])
     expect(vm_tabs(page).first.get_by_label("Idle")).to_be_visible(timeout=10000)
-    assert loads == ["http://172.30.0.11:3080/workspace"]
+    assert loads == ["http://172.30.0.11:3081/workspace"]
 
 
 def test_vm_created_while_disconnected_appears_after_a_reconnect(page: Page) -> None:

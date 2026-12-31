@@ -15,7 +15,7 @@ The page SHALL show one tab per VM of the selected organization, in `list_vms` o
 - **THEN** the page shows two VM tabs with the VM titles
 
 ### Requirement: Current tab
-Each organization SHALL have exactly one current VM tab, if it has VMs. On the first visit to an organization, its VM with the `active_vm_id` of `list_organizations` SHALL be current, or its first VM tab when it has no such VM. A click on a VM tab SHALL make it current. A return to an organization SHALL show its last current VM tab. The current tab SHALL show `http://<ip>:3080/workspace` of its VM in an iframe. A VM without `ip` SHALL show no iframe.
+Each organization SHALL have exactly one current VM tab, if it has VMs. On the first visit to an organization, its VM with the `active_vm_id` of `list_organizations` SHALL be current, or its first VM tab when it has no such VM. A click on a VM tab SHALL make it current. A return to an organization SHALL show its last current VM tab. The current tab SHALL show `http://<ip>:3081/workspace` of its VM in an iframe. A VM without `ip` SHALL show no iframe.
 
 #### Scenario: Switch tab
 - **GIVEN** the first tab is current
@@ -337,7 +337,7 @@ The context menu of a VM tab SHALL start with a text line about the IP. With `ip
 - **GIVEN** the menu of `ip-box` shows `Waiting for IP`
 - **WHEN** the page receives `vm_updated` with `"ip": "172.30.0.13"` and `"ip_pending": false`
 - **THEN** the menu shows `172.30.0.13` and no spinner
-- **AND** the current tab shows the iframe of `http://172.30.0.13:3080/workspace`
+- **AND** the current tab shows the iframe of `http://172.30.0.13:3081/workspace`
 
 ### Requirement: Provision item in the context menu
 After the IP line, the context menu of a running VM SHALL show one item that reflects `provision`. With `"running"` it SHALL show a spinner labelled "Provisioning" and the text "Provisioning". With `"failed"` it SHALL show a red cross and the text "Provision failed". With `"done"` it SHALL show a green checkmark and the text "Provisioned". With `null` the menu SHALL have no provision item. The item SHALL follow `vm_updated` without a page reload.
@@ -766,7 +766,7 @@ A call made while the page has no connection SHALL fail with the message `Not co
 When the page receives `codeg_reachable` for a VM, it SHALL reload the iframe of that VM, whether its tab is current or hidden. A VM with no iframe on the page SHALL get none from the notification. Other iframes SHALL stay as they are.
 
 #### Scenario: Current frame reloads
-- **GIVEN** the tab of `boot-box` is current and its iframe shows `http://172.30.0.13:3080/workspace`
+- **GIVEN** the tab of `boot-box` is current and its iframe shows `http://172.30.0.13:3081/workspace`
 - **WHEN** the codeg of `boot-box` becomes unreachable and then reachable again
 - **THEN** the iframe of `boot-box` loads its page again, once
 

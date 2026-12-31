@@ -571,7 +571,7 @@ function App() {
           .map((vm) => (
             <div key={vm.id} role="tabpanel" hidden={String(vm.id) !== current} className="flex-1">
               {vm.ip !== null && (
-                <iframe key={reloadCounts[vm.id] ?? 0} src={`http://${vm.ip}:3080/workspace`} className="size-full" />
+                <iframe key={reloadCounts[vm.id] ?? 0} src={`http://${vm.ip}:3081/workspace`} className="size-full" />
               )}
             </div>
           ))}

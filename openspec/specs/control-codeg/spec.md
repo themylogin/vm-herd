@@ -28,7 +28,7 @@ Compose SHALL run the service `control-codeg-backend`. Its image SHALL hold the 
 
 #### Scenario: Wrong token
 - **GIVEN** `CODEG_BEARER` is `secret`
-- **WHEN** a client sends `POST http://localhost:3082/api/health` with `Authorization: Bearer other`
+- **WHEN** a client in the Compose network sends `POST http://control-codeg:3080/api/health` with `Authorization: Bearer other`
 - **THEN** codeg rejects the request
 
 #### Scenario: New archive
@@ -138,7 +138,7 @@ Each `docker compose up` SHALL set the environment of the codeg agent `claude_co
 - **WHEN** 60 seconds pass without an answer from `/api/health`
 - **THEN** the setup fails and its output names the health URL
 ### Requirement: Control codeg front service
-Compose SHALL run the service `control-codeg`. It SHALL publish `CONTROL_CODEG_PORT` and listen on port 3080 in the Compose network. It SHALL forward every request on both ports to codeg in `control-codeg-backend`, WebSocket upgrades included. Compose SHALL restart the service after a crash.
+Compose SHALL run the service `control-codeg`. It SHALL listen on port 3080 in the Compose network and on port 3081, and Compose SHALL publish `CONTROL_CODEG_PORT` on port 3081. It SHALL forward every request on both ports to codeg in `control-codeg-backend`, WebSocket upgrades included. On port 3080 it SHALL forward each request unchanged. Compose SHALL restart the service after a crash.
 
 #### Scenario: Backend polls the control codeg
 - **WHEN** a polling cycle of the backend sends `list_opened_tabs` to `http://control-codeg:3080`
@@ -153,6 +153,38 @@ Compose SHALL run the service `control-codeg`. It SHALL publish `CONTROL_CODEG_P
 - **GIVEN** the `control-codeg-backend` container restarted after a crash
 - **WHEN** the user reloads `http://localhost:3082/`
 - **THEN** the page shows the codeg workspace
+
+### Requirement: Control codeg published port
+Compose SHALL build `control-codeg` with `CODEG_BEARER` as a build argument. On port 3081, the service SHALL set the `Authorization` header of each request to `Bearer <CODEG_BEARER>`, whatever the request carried. It SHALL answer 403 and forward nothing when `Host` is not `localhost` or an IPv4 address, each with an optional port. It SHALL also answer 403 when `Origin` is present and is not `http://<Host>`.
+
+#### Scenario: Control tab without a token
+- **GIVEN** `CONTROL_CODEG_URL` is `http://192.168.0.3:3082` and the browser holds no codeg token for it
+- **WHEN** the user clicks the Control tab
+- **THEN** the iframe shows the codeg workspace and asks for no token
+
+#### Scenario: Local browser without a token
+- **GIVEN** `CONTROL_CODEG_PORT` is `3082` and the browser holds no codeg token for `http://localhost:3082`
+- **WHEN** the user opens `http://localhost:3082/`
+- **THEN** the page shows the codeg workspace and asks for no token
+
+#### Scenario: Wrong token replaced
+- **GIVEN** `CODEG_BEARER` is `secret`
+- **WHEN** a client sends `POST http://localhost:3082/api/health` with `Authorization: Bearer other`
+- **THEN** codeg answers with status 200
+
+#### Scenario: Page on another site
+- **GIVEN** the user opened a page on `http://evil.example.test`
+- **WHEN** that page sends `POST http://192.168.0.3:3082/api/health` or opens a WebSocket to `ws://192.168.0.3:3082/ws/events`
+- **THEN** the service answers with status 403 and codeg gets no request
+
+#### Scenario: Host name in the request
+- **WHEN** a request to `192.168.0.3:3082` carries `Host: desktop.example.test:3082`
+- **THEN** the service answers with status 403 and codeg gets no request
+
+#### Scenario: Token change
+- **GIVEN** the user changed `CODEG_BEARER` in `.env`
+- **WHEN** the user runs `docker compose up -d --build`
+- **THEN** `POST http://localhost:3082/api/health` without a token answers with status 200
 
 ### Requirement: Control codeg networks
 `control-codeg-backend`, `control-codeg` and the backend SHALL share the internal network `control-codeg`. The only other network of `control-codeg-backend` SHALL be the bridge `control-codeg-outside`, which no other service uses. No port of `control-codeg-backend` SHALL be published. When `compose.override.yaml` redefines `control-codeg-outside`, codeg traffic SHALL leave through it, and the workspace, polling and MCP SHALL keep working.

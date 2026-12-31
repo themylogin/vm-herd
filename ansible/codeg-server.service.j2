@@ -10,7 +10,7 @@ After=network-online.target remote-fs.target
 StartLimitIntervalSec=0
 
 [Service]
-Environment="CODEG_TOKEN={{ codeg_token | replace('\\', '\\\\') | replace('"', '\\"') | replace('%', '%%') }}" "CODEG_STATIC_DIR=/opt/codeg/web"
+Environment="CODEG_TOKEN={{ codeg_token | replace('\\', '\\\\') | replace('"', '\\"') | replace('%', '%%') }}" "CODEG_STATIC_DIR=/opt/codeg/web" "CODEG_BRIDGE_PORTS=3082-3091"
 ExecStart=/opt/codeg/codeg-server
 Restart=always
 RestartSec=5

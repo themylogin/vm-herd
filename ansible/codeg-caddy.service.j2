@@ -1,0 +1,13 @@
+[Unit]
+Description=codeg Caddy
+StartLimitIntervalSec=0
+
+[Service]
+Environment="CODEG_TOKEN={{ codeg_token | replace('\\', '\\\\') | replace('"', '\\"') | replace('%', '%%') }}" "HOME=/var/lib/caddy"
+StateDirectory=caddy
+ExecStart=/usr/local/bin/caddy run --config /etc/caddy/Caddyfile
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

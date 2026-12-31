@@ -39,9 +39,11 @@ services:
     build:
       context: .
       target: control-codeg
+      args:
+        CODEG_BEARER: ${CODEG_BEARER:?}
     networks: [default, control-codeg]
     ports:
-      - "${CONTROL_CODEG_PORT:?}:3080"
+      - "${CONTROL_CODEG_PORT:?}:3081"
     restart: unless-stopped
     depends_on:
       - control-codeg-backend

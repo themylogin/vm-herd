@@ -1,4 +1,5 @@
 import os
+import socket
 from typing import Any
 
 from starlette.applications import Starlette
@@ -173,4 +174,4 @@ app = Starlette(
     middleware=[Middleware(BaseHTTPMiddleware, dispatch=unavailable_api)],
 )
 
-uvicorn.run(app, host="0.0.0.0", port=3080)
+uvicorn.Server(uvicorn.Config(app)).run(sockets=[socket.create_server(("0.0.0.0", port)) for port in (3080, 3081)])

@@ -143,6 +143,40 @@
         state: started
         daemon_reload: true
 
+    - name: Copy the Caddy binary
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../contrib/caddy/caddy"
+        dest: /usr/local/bin/caddy
+        mode: "0755"
+      notify: Restart codeg-caddy
+
+    - name: Create the Caddy configuration directory
+      ansible.builtin.file:
+        path: /etc/caddy
+        state: directory
+        mode: "0755"
+
+    - name: Copy the Caddy configuration
+      ansible.builtin.copy:
+        src: Caddyfile
+        dest: /etc/caddy/Caddyfile
+        mode: "0644"
+      notify: Restart codeg-caddy
+
+    - name: Write the codeg Caddy unit
+      ansible.builtin.template:
+        src: codeg-caddy.service.j2
+        dest: /etc/systemd/system/codeg-caddy.service
+        mode: "0644"
+      notify: Restart codeg-caddy
+
+    - name: Enable and start codeg Caddy
+      ansible.builtin.systemd_service:
+        name: codeg-caddy
+        enabled: true
+        state: started
+        daemon_reload: true
+
     - name: Set up the claude_code agent in codeg
       ansible.builtin.import_tasks: codeg-agent.yml
 
@@ -171,5 +205,11 @@
     - name: Restart codeg-server
       ansible.builtin.systemd_service:
         name: codeg-server
+        state: restarted
+        daemon_reload: true
+
+    - name: Restart codeg-caddy
+      ansible.builtin.systemd_service:
+        name: codeg-caddy
         state: restarted
         daemon_reload: true

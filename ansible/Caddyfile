@@ -1,0 +1,11 @@
+{
+	admin off
+}
+
+:3081 {
+	@foreign expression `!{hostport}.matches("^(localhost|[0-9.]+)(:[0-9]+)?$") || ({header.Origin} != "" && {header.Origin} != "http://" + {hostport})`
+	respond @foreign 403
+	reverse_proxy 127.0.0.1:3080 {
+		header_up Authorization "Bearer {env.CODEG_TOKEN}"
+	}
+}
